@@ -1,0 +1,283 @@
+/**
+ * Moteur de Gouvernail : qualification réglementaire, contrôles de cohérence
+ * et validation des fichiers importés. Fonctions pures, sans accès au DOM,
+ * pour pouvoir être testées isolément.
+ */
+
+import {
+  NIS2_SECTEURS,
+  ROLES_DORA,
+  ROLES_RGPD,
+  NATURES_ENJEU,
+  CATEGORIES_ENJEU,
+  TRAITEMENTS,
+  TYPES_PERIMETRE,
+  STATUTS_PERIMETRE,
+} from './data/reglementaire.js';
+
+export const APP = 'gouvernail';
+export const SCHEMA = 1;
+
+/** Limites appliquées à la saisie comme à l'import. */
+export const LIMITES = { texteCourt: 200, texteLong: 2000, elements: 100, effectif: 10_000_000, montant: 1_000_000 };
+
+let compteur = 0;
+export function nouvelId(prefixe = 'x') {
+  compteur += 1;
+  return `${prefixe}-${Date.now().toString(36)}${compteur.toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+}
+
+export function etatVide() {
+  return {
+    app: APP,
+    schema: SCHEMA,
+    document: { redacteur: '', date: '', version: '' },
+    organisation: {
+      nom: '',
+      activite: '',
+      sites: '',
+      hebergement: '',
+      effectif: null,
+      ca: null,
+      bilan: null,
+      secteurNis2: '',
+      roleDora: '',
+      roleRgpd: '',
+      commentaire: '',
+    },
+    enjeux: [],
+    parties: [],
+    perimetre: { elements: [], interfaces: [] },
+  };
+}
+
+export const nouvelEnjeu = (nature = 'externe') => ({ id: nouvelId('enj'), nature, categorie: '', description: '', effet: '' });
+export const nouvellePartie = () => ({ id: nouvelId('pi'), nom: '', attentes: '', traitement: 'oui', justification: '' });
+export const nouvelElement = (statut = 'inclus') => ({ id: nouvelId('per'), type: 'activite', nom: '', statut, justification: '' });
+export const nouvelleInterface = () => ({ id: nouvelId('itf'), tiers: '', nature: '', encadrement: '' });
+
+/* ---------- Qualification réglementaire ---------- */
+
+/**
+ * Taille au sens de la recommandation 2003/361/CE : un critère d'effectif
+ * et un critère financier (chiffre d'affaires OU total de bilan sous le plafond).
+ * Sans donnée financière, seule l'effectif compte et le résultat est signalé comme partiel.
+ */
+export function tailleEntreprise({ effectif, ca, bilan }) {
+  if (effectif == null) return null;
+  const partielle = ca == null && bilan == null;
+  const sousPlafond = (plafondCa, plafondBilan) =>
+    partielle || (ca != null && ca <= plafondCa) || (bilan != null && bilan <= plafondBilan);
+  let taille = 'grande';
+  if (effectif < 50 && sousPlafond(10, 10)) taille = 'petite';
+  else if (effectif < 250 && sousPlafond(50, 43)) taille = 'moyenne';
+  return { taille, partielle };
+}
+
+export function qualifierNis2(org) {
+  const secteur = NIS2_SECTEURS.find((s) => s.id === org.secteurNis2);
+  if (!secteur) return { statut: 'incomplet', motif: "Choisissez le secteur d'activité au sens de NIS2.", notes: [] };
+  if (secteur.annexe === 0) {
+    return { statut: 'hors-champ', motif: "Le secteur n'est pas visé par les annexes I et II de la directive.", notes: [] };
+  }
+  if (secteur.horsTaille) {
+    return {
+      statut: 'a-confirmer',
+      secteur,
+      motif: "Les entités de l'administration publique sont qualifiées par la loi nationale de transposition, quelle que soit leur taille.",
+      notes: [],
+    };
+  }
+  const t = tailleEntreprise(org);
+  if (!t) return { statut: 'incomplet', secteur, motif: "Renseignez au moins l'effectif pour déterminer la taille.", notes: [] };
+
+  const notes = [];
+  if (t.partielle) notes.push("Taille estimée sur le seul effectif : ajoutez le chiffre d'affaires et le bilan pour confirmer.");
+  if (secteur.lexSpecialis) {
+    notes.push("DORA s'applique en priorité (lex specialis) pour la gestion du risque TIC et la notification des incidents.");
+  }
+  notes.push(
+    "Certaines entités sont visées quelle que soit leur taille (fournisseurs DNS, prestataires de confiance qualifiés, registres de noms de domaine, fournisseur unique d'un service essentiel) : à vérifier.",
+  );
+
+  if (t.taille === 'petite') {
+    return { statut: 'hors-champ', secteur, taille: t.taille, motif: 'En dessous des seuils des moyennes entreprises (50 salariés, 10 M€).', notes };
+  }
+  const statut = secteur.annexe === 1 && t.taille === 'grande' ? 'essentielle' : 'importante';
+  const motif =
+    statut === 'essentielle'
+      ? "Grande entreprise d'un secteur de l'annexe I (haute criticité)."
+      : secteur.annexe === 1
+        ? "Moyenne entreprise d'un secteur de l'annexe I (haute criticité)."
+        : `${t.taille === 'grande' ? 'Grande' : 'Moyenne'} entreprise d'un secteur de l'annexe II.`;
+  return { statut, secteur, taille: t.taille, motif, notes };
+}
+
+/* ---------- Déclaration de périmètre ---------- */
+
+/** « a », « a et b », « a, b et c » */
+export function listeFr(items) {
+  const xs = items.filter(Boolean);
+  if (xs.length <= 1) return xs.join('');
+  return `${xs.slice(0, -1).join(', ')} et ${xs.at(-1)}`;
+}
+
+/**
+ * Rédige la déclaration de périmètre telle qu'elle figurerait dans le manuel du SMSI
+ * (et, en résumé, sur le certificat), à partir des éléments inclus et exclus.
+ */
+export function declarationPerimetre(state) {
+  const elements = state.perimetre.elements.filter((e) => e.nom.trim());
+  const inclus = (type) => elements.filter((e) => e.statut === 'inclus' && e.type === type).map((e) => e.nom.trim());
+  const activites = inclus('activite');
+  if (!activites.length) return null;
+
+  const nom = state.organisation.nom.trim() || "l'organisation";
+  const organisations = inclus('organisation');
+  const sites = inclus('site');
+  const si = inclus('si');
+
+  let texte = `Le système de management de la sécurité de l'information de ${nom} couvre ${listeFr(activites)}`;
+  if (organisations.length) texte += `, assurées par ${listeFr(organisations)}`;
+  if (sites.length) texte += `, depuis ${listeFr(sites)}`;
+  texte += si.length ? `, ainsi que les systèmes d'information qui les supportent : ${listeFr(si)}.` : '.';
+
+  const exclusions = elements
+    .filter((e) => e.statut === 'exclu')
+    .map((e) => (e.justification.trim() ? `${e.nom.trim()} (${e.justification.trim()})` : e.nom.trim()));
+
+  return { texte, exclusions };
+}
+
+/* ---------- Contrôles de cohérence ---------- */
+
+/**
+ * Ce qu'un auditeur de certification relèverait sur les clauses 4.1 à 4.3.
+ * Chaque point : { niveau: 'alerte' | 'conseil', clause, message }.
+ */
+export function controlesContexte(state) {
+  const points = [];
+  const add = (niveau, clause, message) => points.push({ niveau, clause, message });
+  const vide = (s) => !String(s ?? '').trim();
+  const org = state.organisation;
+
+  if (vide(org.nom)) add('conseil', '4.1', "Nommez l'organisation.");
+  const nis2 = qualifierNis2(org);
+  if (nis2.statut === 'incomplet') add('conseil', '4.2', `Qualification NIS2 : ${nis2.motif.charAt(0).toLowerCase()}${nis2.motif.slice(1)}`);
+  if (vide(org.roleDora)) add('conseil', '4.2', 'Indiquez la position vis-à-vis de DORA.');
+  if (vide(org.roleRgpd)) add('conseil', '4.2', 'Indiquez le rôle au sens du RGPD.');
+
+  const enjeux = state.enjeux.filter((e) => !vide(e.description));
+  if (!enjeux.some((e) => e.nature === 'externe')) add('alerte', '4.1', 'Aucun enjeu externe identifié.');
+  if (!enjeux.some((e) => e.nature === 'interne')) add('alerte', '4.1', 'Aucun enjeu interne identifié.');
+  if (!enjeux.some((e) => e.categorie === 'climat')) {
+    add(
+      'alerte',
+      '4.1',
+      "L'amendement 1 de 2024 impose de déterminer si le changement climatique est un enjeu pertinent. Ajoutez un enjeu « Climat », même pour conclure qu'il est peu pertinent.",
+    );
+  }
+  const sansEffet = enjeux.filter((e) => vide(e.effet)).length;
+  if (sansEffet) add('conseil', '4.1', `${sansEffet} enjeu(x) sans effet décrit sur le SMSI.`);
+  const sansCategorie = enjeux.filter((e) => vide(e.categorie)).length;
+  if (sansCategorie) add('conseil', '4.1', `${sansCategorie} enjeu(x) sans catégorie.`);
+
+  const parties = state.parties.filter((p) => !vide(p.nom));
+  if (!parties.length) add('alerte', '4.2', 'Aucune partie intéressée identifiée.');
+  const sansAttente = parties.filter((p) => vide(p.attentes)).length;
+  if (sansAttente) add('alerte', '4.2', `${sansAttente} partie(s) intéressée(s) sans exigence identifiée.`);
+  const nonJustifiees = parties.filter((p) => p.traitement !== 'oui' && vide(p.justification)).length;
+  if (nonJustifiees) {
+    add('alerte', '4.2', `${nonJustifiees} exigence(s) non traitée(s) ou traitée(s) en partie par le SMSI sans justification.`);
+  }
+
+  const elements = state.perimetre.elements.filter((e) => !vide(e.nom));
+  if (!elements.some((e) => e.statut === 'inclus' && e.type === 'activite')) {
+    add('alerte', '4.3', 'Le périmètre doit inclure au moins une activité.');
+  }
+  const exclusSansJustif = elements.filter((e) => e.statut === 'exclu' && vide(e.justification)).length;
+  if (exclusSansJustif) add('alerte', '4.3', `${exclusSansJustif} exclusion(s) sans justification : un auditeur les contestera.`);
+  if (!state.perimetre.interfaces.some((i) => !vide(i.tiers))) {
+    add('alerte', '4.3', 'Identifiez les interfaces et dépendances avec ce qui est hors périmètre (prestataires, hébergeur, autres entités).');
+  }
+  const itfSansCadre = state.perimetre.interfaces.filter((i) => !vide(i.tiers) && vide(i.encadrement)).length;
+  if (itfSansCadre) add('conseil', '4.3', `${itfSansCadre} interface(s) sans encadrement précisé (contrat, convention, PAS).`);
+
+  return points;
+}
+
+/* ---------- Validation des fichiers importés ---------- */
+
+const texte = (v, max = LIMITES.texteCourt) => (typeof v === 'string' ? v.slice(0, max) : '');
+const parmi = (v, autorises, defaut = '') => (typeof v === 'string' && Object.hasOwn(autorises, v) ? v : defaut);
+const id = (v, prefixe) => (typeof v === 'string' && /^[a-z0-9-]{1,48}$/i.test(v) ? v : nouvelId(prefixe));
+const nombre = (v, max) => {
+  if (v == null || v === '') return null;
+  const n = Number(v);
+  return Number.isFinite(n) && n >= 0 && n <= max ? n : null;
+};
+const date = (v) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : '');
+const liste = (v, nettoyer) =>
+  (Array.isArray(v) ? v : [])
+    .filter((x) => x && typeof x === 'object' && !Array.isArray(x))
+    .slice(0, LIMITES.elements)
+    .map(nettoyer);
+
+/** Ne reprend que les champs connus, avec types, listes de valeurs et longueurs contrôlés. */
+export function nettoyerEtat(brut) {
+  if (!brut || typeof brut !== 'object' || brut.app !== APP) {
+    throw new Error("Fichier non reconnu : ce n'est pas un dossier Gouvernail.");
+  }
+  if (!Number.isInteger(brut.schema) || brut.schema > SCHEMA) {
+    throw new Error("Ce dossier vient d'une version plus récente de Gouvernail.");
+  }
+  const etat = etatVide();
+  const doc = brut.document ?? {};
+  etat.document = { redacteur: texte(doc.redacteur), date: date(doc.date), version: texte(doc.version, 20) };
+
+  const o = brut.organisation ?? {};
+  etat.organisation = {
+    nom: texte(o.nom),
+    activite: texte(o.activite, LIMITES.texteLong),
+    sites: texte(o.sites),
+    hebergement: texte(o.hebergement),
+    effectif: nombre(o.effectif, LIMITES.effectif),
+    ca: nombre(o.ca, LIMITES.montant),
+    bilan: nombre(o.bilan, LIMITES.montant),
+    secteurNis2: NIS2_SECTEURS.some((s) => s.id === o.secteurNis2) ? o.secteurNis2 : '',
+    roleDora: parmi(o.roleDora, ROLES_DORA),
+    roleRgpd: parmi(o.roleRgpd, ROLES_RGPD),
+    commentaire: texte(o.commentaire, LIMITES.texteLong),
+  };
+  if (etat.organisation.effectif != null) etat.organisation.effectif = Math.round(etat.organisation.effectif);
+
+  etat.enjeux = liste(brut.enjeux, (e) => ({
+    id: id(e.id, 'enj'),
+    nature: parmi(e.nature, NATURES_ENJEU, 'externe'),
+    categorie: parmi(e.categorie, CATEGORIES_ENJEU),
+    description: texte(e.description, LIMITES.texteLong),
+    effet: texte(e.effet, LIMITES.texteLong),
+  }));
+  etat.parties = liste(brut.parties, (p) => ({
+    id: id(p.id, 'pi'),
+    nom: texte(p.nom),
+    attentes: texte(p.attentes, LIMITES.texteLong),
+    traitement: parmi(p.traitement, TRAITEMENTS, 'oui'),
+    justification: texte(p.justification, LIMITES.texteLong),
+  }));
+  const per = brut.perimetre ?? {};
+  etat.perimetre.elements = liste(per.elements, (e) => ({
+    id: id(e.id, 'per'),
+    type: parmi(e.type, TYPES_PERIMETRE, 'activite'),
+    nom: texte(e.nom, LIMITES.texteLong),
+    statut: parmi(e.statut, STATUTS_PERIMETRE, 'inclus'),
+    justification: texte(e.justification, LIMITES.texteLong),
+  }));
+  etat.perimetre.interfaces = liste(per.interfaces, (i) => ({
+    id: id(i.id, 'itf'),
+    tiers: texte(i.tiers),
+    nature: texte(i.nature, LIMITES.texteLong),
+    encadrement: texte(i.encadrement),
+  }));
+  return etat;
+}
