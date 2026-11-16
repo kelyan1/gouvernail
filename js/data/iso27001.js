@@ -1,0 +1,210 @@
+/**
+ * Exigences d'ISO/IEC 27001:2022 (amendement 1 de 2024 inclus) utilisées pour l'analyse d'écarts.
+ * Les intitulés sont reformulés et les preuves attendues rédigées pour cet outil :
+ * le texte de la norme est protégé et reste à consulter auprès de l'ISO ou de l'AFNOR.
+ */
+
+export const THEMES = [
+  {
+    id: 'clauses',
+    code: '4 à 10',
+    nom: 'Clauses 4 à 10',
+    court: 'Clauses du SMSI',
+    description:
+      "Les exigences du système de management lui-même. Elles sont toutes obligatoires : aucune ne peut être exclue, contrairement aux mesures de l'Annexe A.",
+  },
+  {
+    id: 'A5',
+    code: 'A.5',
+    nom: 'Mesures organisationnelles',
+    court: 'Organisationnelles',
+    description: 'Politiques, rôles, gestion des actifs, des accès, des fournisseurs, des incidents, de la continuité et de la conformité.',
+  },
+  {
+    id: 'A6',
+    code: 'A.6',
+    nom: 'Mesures liées aux personnes',
+    court: 'Personnes',
+    description: "Du recrutement au départ : vérifications, engagements, sensibilisation, télétravail et signalement.",
+  },
+  {
+    id: 'A7',
+    code: 'A.7',
+    nom: 'Mesures physiques',
+    court: 'Physiques',
+    description: 'Locaux, accès physiques, matériel et supports. Dans une organisation hébergée dans le cloud, une partie est assurée par l’hébergeur.',
+  },
+  {
+    id: 'A8',
+    code: 'A.8',
+    nom: 'Mesures technologiques',
+    court: 'Technologiques',
+    description: 'Postes, accès techniques, vulnérabilités, sauvegardes, journalisation, réseaux, cryptographie et développement sécurisé.',
+  },
+];
+
+/** [identifiant, intitulé reformulé, preuves attendues, nouvelle en 2022] */
+const CLAUSES = [
+  ['4.1', "Comprendre l'organisation et son contexte", 'Analyse des enjeux internes et externes, y compris la question du changement climatique'],
+  ['4.2', 'Comprendre les besoins et attentes des parties intéressées', 'Liste des parties intéressées, de leurs exigences et de celles que le SMSI prend en charge'],
+  ['4.3', 'Déterminer le périmètre du SMSI', 'Déclaration de périmètre documentée, exclusions justifiées, interfaces identifiées'],
+  ['4.4', 'Établir, mettre en œuvre et améliorer le SMSI', 'Description des processus du SMSI et de leurs interactions'],
+  ['5.1', 'Leadership et engagement de la direction', 'Objectifs et ressources validés par la direction, présence aux comités de sécurité'],
+  ['5.2', 'Politique de sécurité de l’information', "Politique approuvée par la direction, communiquée, avec des objectifs et un engagement d'amélioration"],
+  ['5.3', 'Rôles, responsabilités et autorités', 'Organigramme sécurité, fiches de rôle, nomination du responsable du SMSI'],
+  ['6.1.1', 'Actions face aux risques et opportunités', 'Prise en compte des enjeux et des exigences dans la planification du SMSI'],
+  ['6.1.2', 'Appréciation des risques de sécurité', "Méthode documentée (échelles, critères d'acceptation), registre des risques avec propriétaires"],
+  ['6.1.3', 'Traitement des risques de sécurité', "Plan de traitement, déclaration d'applicabilité, acceptation des risques résiduels par leurs propriétaires"],
+  ['6.2', 'Objectifs de sécurité et planification pour les atteindre', 'Objectifs mesurables avec responsables, échéances et moyens'],
+  ['6.3', 'Planification des changements', 'Changements du SMSI planifiés et tracés', true],
+  ['7.1', 'Ressources', 'Budget et effectifs alloués au SMSI'],
+  ['7.2', 'Compétences', 'Fiches de poste, plan de formation, preuves de compétence'],
+  ['7.3', 'Sensibilisation', 'Programme de sensibilisation et taux de participation'],
+  ['7.4', 'Communication', 'Plan de communication : quoi, quand, à qui, par qui'],
+  ['7.5', 'Informations documentées', 'Maîtrise documentaire : versions, approbations, diffusion, conservation'],
+  ['8.1', 'Planification et maîtrise opérationnelles', 'Processus opérationnels maîtrisés, y compris ceux confiés à des prestataires'],
+  ['8.2', 'Appréciation des risques à intervalles planifiés', 'Mises à jour du registre des risques, au moins annuelles et après tout changement important'],
+  ['8.3', 'Mise en œuvre du traitement des risques', 'Suivi de la réalisation du plan de traitement'],
+  ['9.1', 'Surveillance, mesure, analyse et évaluation', 'Indicateurs définis, mesurés, analysés et présentés'],
+  ['9.2', 'Audit interne', "Programme d'audit, rapports, auditeurs indépendants de l'activité auditée"],
+  ['9.3', 'Revue de direction', 'Comptes rendus de revue couvrant tous les éléments d’entrée prévus, décisions prises'],
+  ['10.1', 'Amélioration continue', "Actions d'amélioration identifiées et suivies"],
+  ['10.2', 'Non-conformités et actions correctives', 'Registre des non-conformités, analyse des causes, vérification de l’efficacité'],
+];
+
+const ANNEXE_A = {
+  A5: [
+    ['5.1', 'Politiques de sécurité de l’information', 'Politique générale et politiques thématiques approuvées, communiquées et revues'],
+    ['5.2', 'Rôles et responsabilités en sécurité', 'Matrice des responsabilités, fiches de rôle'],
+    ['5.3', 'Séparation des tâches', 'Liste des tâches incompatibles, par exemple développer et mettre en production'],
+    ['5.4', 'Responsabilités de la direction', 'Managers chargés de faire appliquer les politiques dans leurs équipes'],
+    ['5.5', 'Relations avec les autorités', 'Contacts ANSSI, CNIL et forces de l’ordre à jour, procédure de signalement'],
+    ['5.6', "Relations avec des groupes d'intérêt", 'Participation à des communautés de sécurité, abonnements aux alertes'],
+    ['5.7', 'Renseignement sur les menaces', 'Sources de veille, analyse et diffusion des informations utiles', true],
+    ['5.8', 'Sécurité dans la gestion de projet', 'Exigences de sécurité intégrées aux jalons des projets'],
+    ['5.9', 'Inventaire des informations et des actifs associés', 'Inventaire à jour avec un propriétaire pour chaque actif'],
+    ['5.10', 'Utilisation correcte des actifs', 'Charte informatique signée'],
+    ['5.11', 'Restitution des actifs', 'Procédure de départ, liste de restitution signée'],
+    ['5.12', 'Classification des informations', 'Schéma de classification, par exemple public, interne, confidentiel'],
+    ['5.13', 'Marquage des informations', 'Règles de marquage des documents et des données'],
+    ['5.14', 'Transfert des informations', "Règles et outils d'échange sécurisé, accords avec les partenaires"],
+    ['5.15', "Contrôle d'accès", "Politique de contrôle d'accès fondée sur le moindre privilège"],
+    ['5.16', 'Gestion des identités', 'Cycle de vie des identités : création, modification, suppression'],
+    ['5.17', "Informations d'authentification", 'Règles de mots de passe, remise sécurisée, gestionnaire de mots de passe'],
+    ['5.18', "Droits d'accès", 'Revues périodiques des droits, retrait au départ'],
+    ['5.19', 'Sécurité dans les relations avec les fournisseurs', 'Politique fournisseurs, évaluation selon la criticité'],
+    ['5.20', 'Sécurité dans les contrats fournisseurs', "Clauses de sécurité dans les contrats, plan d'assurance sécurité"],
+    ['5.21', "Sécurité de la chaîne d'approvisionnement TIC", 'Exigences sur les composants et les sous-traitants des fournisseurs TIC'],
+    ['5.22', 'Surveillance et revue des services fournisseurs', 'Revues de service, suivi des engagements et des changements'],
+    ['5.23', 'Sécurité des services cloud', 'Politique cloud, matrice de responsabilité partagée, stratégie de sortie', true],
+    ['5.24', 'Préparation de la gestion des incidents', 'Procédure de gestion des incidents, rôles, contacts'],
+    ['5.25', 'Évaluation des événements de sécurité', "Critères pour qualifier un événement en incident"],
+    ['5.26', 'Réponse aux incidents', 'Fiches réflexes, tickets d’incidents traités'],
+    ['5.27', "Retour d'expérience sur les incidents", 'Analyses après incident et actions correctives'],
+    ['5.28', 'Collecte des preuves', 'Procédure de préservation des preuves (journaux, copies de disques)'],
+    ['5.29', 'Sécurité pendant une perturbation', 'Maintien de la sécurité en mode dégradé, prévu dans le plan de continuité'],
+    ['5.30', "Préparation des TIC pour la continuité d'activité", 'Objectifs de reprise (durée, perte de données admissible), tests de reprise', true],
+    ['5.31', 'Exigences légales, réglementaires et contractuelles', 'Registre des exigences applicables : lois, règlements, contrats'],
+    ['5.32', 'Propriété intellectuelle', 'Gestion des licences, inventaire des composants open source'],
+    ['5.33', 'Protection des enregistrements', "Durées de conservation, protection contre l'altération"],
+    ['5.34', 'Vie privée et données personnelles', 'Registre RGPD, DPO, mesures de sécurité des traitements'],
+    ['5.35', 'Revue indépendante de la sécurité', "Audits indépendants, tests d'intrusion"],
+    ['5.36', 'Conformité aux politiques et normes de sécurité', 'Contrôles de conformité réguliers'],
+    ['5.37', "Procédures d'exploitation documentées", "Procédures d'exploitation à jour et accessibles"],
+  ],
+  A6: [
+    ['6.1', "Vérifications avant l'embauche", 'Vérification des diplômes et références, proportionnée au poste'],
+    ['6.2', "Conditions d'emploi", 'Clauses de sécurité dans le contrat de travail ou le règlement intérieur'],
+    ['6.3', 'Sensibilisation, formation et éducation', "Programme annuel, campagnes d'hameçonnage simulé, suivi des participations"],
+    ['6.4', 'Processus disciplinaire', 'Sanctions prévues en cas de manquement'],
+    ['6.5', 'Obligations après un départ ou un changement de poste', 'Rappel des obligations de confidentialité au départ'],
+    ['6.6', 'Engagements de confidentialité', 'Accords de confidentialité signés par les salariés et les prestataires'],
+    ['6.7', 'Travail à distance', "Politique de télétravail, accès distants sécurisés, postes maîtrisés"],
+    ['6.8', 'Signalement des événements de sécurité', 'Canal de signalement connu de tous, signalements reçus'],
+  ],
+  A7: [
+    ['7.1', 'Périmètres de sécurité physique', 'Zones délimitées selon leur sensibilité'],
+    ['7.2', 'Contrôle des accès physiques', 'Badges nominatifs, registre des visiteurs'],
+    ['7.3', 'Sécurisation des bureaux et des locaux', 'Locaux techniques fermés, accès restreint'],
+    ['7.4', 'Surveillance de la sécurité physique', 'Vidéoprotection, alarme anti-intrusion', true],
+    ['7.5', 'Protection contre les menaces physiques et environnementales', 'Détection incendie, protection contre les dégâts des eaux'],
+    ['7.6', 'Travail dans les zones sécurisées', 'Règles d’accès et de travail dans les zones sensibles'],
+    ['7.7', 'Bureau rangé et écran verrouillé', 'Règle du bureau rangé, verrouillage automatique des sessions'],
+    ['7.8', 'Emplacement et protection du matériel', 'Matériel placé hors de portée et protégé'],
+    ['7.9', 'Sécurité des actifs hors des locaux', 'Chiffrement des portables, règles pour les déplacements'],
+    ['7.10', 'Supports de stockage', 'Gestion des supports amovibles, chiffrement'],
+    ['7.11', 'Services supports (électricité, climatisation)', 'Onduleurs testés, maintenance de la climatisation'],
+    ['7.12', 'Sécurité du câblage', 'Câblage protégé, baies fermées'],
+    ['7.13', 'Maintenance du matériel', 'Contrats de maintenance, interventions encadrées'],
+    ['7.14', 'Mise au rebut ou réutilisation du matériel', "Effacement certifié ou destruction, avec certificats"],
+  ],
+  A8: [
+    ['8.1', 'Terminaux des utilisateurs', 'Postes gérés de façon centralisée, chiffrés, verrouillés'],
+    ['8.2', "Droits d'accès à privilèges", "Comptes d'administration nominatifs et séparés, liste revue"],
+    ['8.3', "Restriction de l'accès à l'information", 'Accès aux données limité selon les rôles'],
+    ['8.4', 'Accès au code source', 'Droits sur les dépôts limités et tracés'],
+    ['8.5', 'Authentification sécurisée', 'MFA sur les accès sensibles et distants'],
+    ['8.6', 'Dimensionnement', 'Suivi de la capacité, alertes de saturation'],
+    ['8.7', 'Protection contre les logiciels malveillants', 'EDR ou antivirus sur les postes et les serveurs'],
+    ['8.8', 'Gestion des vulnérabilités techniques', 'Scans réguliers, délais de correction selon la criticité'],
+    ['8.9', 'Gestion des configurations', 'Configurations de référence durcies et versionnées', true],
+    ['8.10', 'Suppression des informations', 'Suppression à échéance de la durée de conservation', true],
+    ['8.11', 'Masquage des données', 'Données anonymisées ou pseudonymisées hors production', true],
+    ['8.12', 'Prévention des fuites de données', 'Outils et règles contre l’exfiltration', true],
+    ['8.13', 'Sauvegarde des informations', 'Politique de sauvegarde, copie isolée, tests de restauration'],
+    ['8.14', 'Redondance des moyens de traitement', 'Architecture sans point unique de défaillance'],
+    ['8.15', 'Journalisation', 'Journaux des événements de sécurité, protégés et conservés'],
+    ['8.16', 'Activités de surveillance', 'Détection des comportements anormaux (SIEM, SOC)', true],
+    ['8.17', 'Synchronisation des horloges', 'Source de temps unique'],
+    ['8.18', 'Utilitaires à privilèges', 'Usage restreint et tracé des outils système puissants'],
+    ['8.19', 'Installation de logiciels en production', 'Installation réservée et contrôlée'],
+    ['8.20', 'Sécurité des réseaux', 'Réseaux protégés, flux filtrés'],
+    ['8.21', 'Sécurité des services réseau', 'Exigences de sécurité envers les opérateurs et les services réseau'],
+    ['8.22', 'Cloisonnement des réseaux', 'Segmentation selon la sensibilité (production, bureautique, administration)'],
+    ['8.23', 'Filtrage web', 'Blocage des sites malveillants', true],
+    ['8.24', 'Usage de la cryptographie', 'Politique de chiffrement, gestion des clés'],
+    ['8.25', 'Cycle de développement sécurisé', 'Sécurité intégrée à chaque étape du développement'],
+    ['8.26', 'Exigences de sécurité des applications', 'Exigences de sécurité définies pour chaque application'],
+    ['8.27', "Principes d'architecture sécurisée", 'Principes documentés : défense en profondeur, moindre privilège'],
+    ['8.28', 'Codage sécurisé', 'Règles de codage, revue de code, analyse statique', true],
+    ['8.29', 'Tests de sécurité en développement et en recette', "Tests de sécurité automatisés, tests d'intrusion avant mise en production"],
+    ['8.30', 'Développement externalisé', 'Exigences et contrôles sur les développements sous-traités'],
+    ['8.31', 'Séparation des environnements', 'Développement, test et production séparés'],
+    ['8.32', 'Gestion des changements', 'Changements validés, tracés et réversibles'],
+    ['8.33', 'Données de test', 'Pas de données de production réelles en test, ou données protégées'],
+    ['8.34', 'Protection des systèmes pendant les audits', "Tests d'audit planifiés et encadrés"],
+  ],
+};
+
+const versExigence = (theme, prefixe) => ([num, titre, preuves, nouvelle = false]) => ({
+  id: `${prefixe}${num}`,
+  num: `${prefixe}${num}`,
+  theme,
+  titre,
+  preuves,
+  nouvelle,
+});
+
+export const EXIGENCES = [
+  ...CLAUSES.map(versExigence('clauses', '')),
+  ...Object.entries(ANNEXE_A).flatMap(([theme, mesures]) => mesures.map(versExigence(theme, 'A.'))),
+];
+
+export const EXIGENCES_PAR_ID = Object.fromEntries(EXIGENCES.map((e) => [e.id, e]));
+
+/** Statuts d'évaluation. « Non applicable » n'existe que pour les mesures de l'Annexe A. */
+export const STATUTS = {
+  conforme: { label: 'Conforme', court: 'Conforme', valeur: 1 },
+  partiel: { label: 'Partiellement conforme', court: 'Partiel', valeur: 0.5 },
+  'non-conforme': { label: 'Non conforme', court: 'Non conforme', valeur: 0 },
+  na: { label: 'Non applicable', court: 'Non applicable', valeur: null },
+};
+
+/** Mesures qu'il est en pratique impossible de défendre comme non applicables. */
+export const NON_EXCLUABLES = {
+  'A.5.1': 'toute organisation certifiée doit avoir des politiques de sécurité',
+  'A.5.15': "toute organisation contrôle des accès à l'information",
+  'A.5.24': 'toute organisation peut subir un incident',
+  'A.5.31': 'toute organisation est soumise à des exigences légales et contractuelles',
+  'A.6.3': 'tout le personnel doit être sensibilisé',
+};

@@ -22,7 +22,12 @@ import {
   nouvelElement,
   nouvelleInterface,
   LIMITES,
+  syntheseEcarts,
+  controlesEcarts,
+  reponseVide,
+  statutPermis,
 } from './engine.js';
+import { THEMES, EXIGENCES, STATUTS } from './data/iso27001.js';
 import { h, mount } from './dom.js';
 import { DEMO } from './data/demo.js';
 
@@ -31,7 +36,7 @@ const TAILLE_MAX_IMPORT = 1024 * 1024;
 
 const ETAPES = [
   { id: 'contexte', nom: 'Contexte', prete: true },
-  { id: 'ecarts', nom: "Analyse d'écarts" },
+  { id: 'ecarts', nom: "Analyse d'écarts", prete: true },
   { id: 'risques', nom: 'Risques' },
   { id: 'applicabilite', nom: 'Applicabilité' },
   { id: 'plan', nom: "Plan d'action" },
@@ -224,6 +229,48 @@ function zoneDerivee(dessiner) {
   return el;
 }
 
+function listeControles(points, messageOk) {
+  if (!points.length) return h('p', { class: 'ok-line' }, messageOk);
+  const alertes = points.filter((p) => p.niveau === 'alerte').length;
+  const conseils = points.length - alertes;
+  return [
+    h(
+      'p',
+      { class: 'muted' },
+      `${alertes} point${alertes > 1 ? 's' : ''} bloquant${alertes > 1 ? 's' : ''} et ${conseils} conseil${conseils > 1 ? 's' : ''}. Ils se mettent à jour pendant la saisie.`,
+    ),
+    h(
+      'ul',
+      { class: 'checks' },
+      points.map((p) =>
+        h('li', { class: `check check-${p.niveau}` }, h('span', { class: 'check-tag' }, p.niveau === 'alerte' ? 'À corriger' : 'Conseil'), h('span', { class: 'clause' }, p.clause), h('span', {}, p.message)),
+      ),
+    ),
+  ];
+}
+
+/** Groupe de boutons à choix unique ; un second clic sur l'option active la désélectionne. */
+function segmente({ label, options, valeur, auChangement }) {
+  let courant = valeur;
+  const boutons = options.map((o) =>
+    h(
+      'button',
+      {
+        type: 'button',
+        class: `seg seg-${o.valeur}`,
+        'aria-pressed': String(o.valeur === courant),
+        onclick: () => {
+          courant = o.valeur === courant ? '' : o.valeur;
+          boutons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i].valeur === courant)));
+          auChangement(courant);
+        },
+      },
+      o.label,
+    ),
+  );
+  return h('div', { class: 'segmented', role: 'group', 'aria-label': label }, boutons);
+}
+
 /* ---------- Étape 1 : contexte ---------- */
 
 function vueContexte() {
@@ -252,25 +299,9 @@ function vueContexte() {
       'div',
       { class: 'card' },
       enteteCarte("Ce que relèverait l'auditeur"),
-      zoneDerivee(() => {
-        const points = controlesContexte(etat);
-        if (!points.length) return h('p', { class: 'ok-line' }, 'Rien à signaler sur les clauses 4.1 à 4.3 : le contexte est prêt pour l’analyse d’écarts.');
-        const alertes = points.filter((p) => p.niveau === 'alerte').length;
-        return [
-          h(
-            'p',
-            { class: 'muted' },
-            `${alertes} point${alertes > 1 ? 's' : ''} bloquant${alertes > 1 ? 's' : ''} et ${points.length - alertes} conseil${points.length - alertes > 1 ? 's' : ''}. Ils se mettent à jour pendant la saisie.`,
-          ),
-          h(
-            'ul',
-            { class: 'checks' },
-            points.map((p) =>
-              h('li', { class: `check check-${p.niveau}` }, h('span', { class: 'check-tag' }, p.niveau === 'alerte' ? 'À corriger' : 'Conseil'), h('span', { class: 'clause' }, p.clause), h('span', {}, p.message)),
-            ),
-          ),
-        ];
-      }),
+      zoneDerivee(() =>
+        listeControles(controlesContexte(etat), "Rien à signaler sur les clauses 4.1 à 4.3 : le contexte est prêt pour l'analyse d'écarts."),
+      ),
     ),
 
     h(
@@ -426,7 +457,7 @@ function vueContexte() {
       }),
     ),
 
-    h('div', { class: 'next' }, h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, "Étape 2 : analyse d'écarts (à venir)")),
+    h('div', { class: 'next' }, h('a', { class: 'btn btn-primary', href: '#ecarts' }, "Étape 2 : analyse d'écarts →")),
   ];
 }
 
@@ -469,6 +500,233 @@ function blocsQualification(org) {
   );
 }
 
+/* ---------- Étape 2 : analyse d'écarts ---------- */
+
+const fmtPct = new Intl.NumberFormat('fr-FR', { style: 'percent', maximumFractionDigits: 0 });
+const pct = (taux) => (taux == null ? '–' : fmtPct.format(taux));
+
+const FILTRES = [
+  { valeur: 'tous', label: 'Toutes', garde: () => true },
+  { valeur: 'a-evaluer', label: 'À évaluer', garde: (r) => !r.statut },
+  { valeur: 'ecarts', label: 'Écarts', garde: (r) => r.statut === 'partiel' || r.statut === 'non-conforme' },
+  { valeur: 'conformes', label: 'Conformes', garde: (r) => r.statut === 'conforme' },
+  { valeur: 'na', label: 'Non applicables', garde: (r) => r.statut === 'na' },
+];
+
+let themeActif = THEMES[0].id;
+let filtreActif = 'tous';
+
+const reponse = (id) => etat.ecarts[id] ?? reponseVide();
+const modifierReponse = (id, cle, valeur) => {
+  etat.ecarts[id] ??= reponseVide();
+  etat.ecarts[id][cle] = valeur;
+};
+
+/** Barre empilée : conformes, partiels, non conformes, non applicables, puis reste à évaluer. */
+function barreStatuts(s) {
+  const part = (n) => `${(n / s.total) * 100}%`;
+  return h(
+    'div',
+    { class: 'stack', role: 'img', 'aria-label': `${s.conforme} conformes, ${s.partiel} partiels, ${s['non-conforme']} non conformes, ${s.na} non applicables, ${s.total - s.evaluees} à évaluer` },
+    ['conforme', 'partiel', 'non-conforme', 'na'].map((k) => s[k] > 0 && h('span', { class: `stack-${k}`, style: { width: part(s[k]) } })),
+  );
+}
+
+function tuile(label, valeur, sous, modif = '') {
+  return h('div', { class: `tile ${modif}` }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, valeur), sous && h('div', { class: 'tile-sub' }, sous));
+}
+
+function syntheseVue() {
+  const s = syntheseEcarts(etat);
+  const ecarts = s.tout.partiel + s.tout['non-conforme'];
+  const evalues = s.parTheme.filter((t) => t.taux != null);
+  const plusFaible = evalues.length > 1 ? evalues.reduce((a, b) => (b.taux < a.taux ? b : a)) : null;
+  return [
+    h(
+      'div',
+      { class: 'tiles' },
+      tuile('Clauses du SMSI', pct(s.clauses.taux), `${s.clauses.evaluees} sur ${s.clauses.total} évaluées`, 'tile-accent'),
+      tuile("Mesures de l'Annexe A", pct(s.annexe.taux), `${s.annexe.evaluees} sur ${s.annexe.total} évaluées, ${s.annexe.na} non applicable${s.annexe.na > 1 ? 's' : ''}`, 'tile-accent'),
+      tuile('Écarts à traiter', String(ecarts), `dont ${s.tout['non-conforme']} non conforme${s.tout['non-conforme'] > 1 ? 's' : ''}`),
+      tuile('Avancement', pct(s.tout.evaluees / s.tout.total), `${s.tout.evaluees} exigences sur ${s.tout.total}`),
+    ),
+    h(
+      'div',
+      { class: 'table-scroll' },
+      h(
+        'table',
+        { class: 'table' },
+        h('thead', {}, h('tr', {}, h('th', { scope: 'col' }, 'Ensemble'), h('th', { scope: 'col' }, 'Répartition'), h('th', { scope: 'col', class: 'num' }, 'Conformité'))),
+        h(
+          'tbody',
+          {},
+          s.parTheme.map((t) =>
+            h('tr', {}, h('th', { scope: 'row' }, h('span', { class: 'theme-code' }, t.theme.code), t.theme.nom), h('td', { class: 'bar-cell' }, barreStatuts(t)), h('td', { class: 'num' }, pct(t.taux))),
+          ),
+        ),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'legend' },
+      Object.entries(STATUTS).map(([k, v]) => h('span', { class: `key key-${k}` }, v.label)),
+      h('span', { class: 'key key-todo' }, 'À évaluer'),
+    ),
+    h(
+      'p',
+      { class: 'small muted' },
+      'Conformité = (conformes + moitié des partiels) ÷ exigences applicables évaluées.',
+      plusFaible && ` Point le plus faible : ${plusFaible.theme.nom.toLowerCase()} (${pct(plusFaible.taux)}).`,
+    ),
+  ];
+}
+
+function carteExigence(e, pointsContexte) {
+  const r = reponse(e.id);
+  const carte = h('article', { class: `req req-${r.statut || 'todo'}`, id: `req-${e.id}` });
+  const options = Object.entries(STATUTS)
+    .filter(([k]) => statutPermis(e, k))
+    .map(([k, v]) => ({ valeur: k, label: v.court }));
+
+  mount(
+    carte,
+    h(
+      'div',
+      { class: 'req-head' },
+      h('span', { class: 'req-num' }, e.num),
+      h('h3', {}, e.titre),
+      e.nouvelle && h('span', { class: 'badge badge-new', title: "Mesure ou clause introduite par la version 2022" }, 'Nouveau 2022'),
+    ),
+    h('p', { class: 'req-proof' }, h('strong', {}, 'Preuves attendues : '), e.preuves),
+    ['4.1', '4.2', '4.3'].includes(e.id) &&
+      h('p', { class: 'req-link' }, `Travaillé à l'étape 1 : ${pointsContexte} point${pointsContexte > 1 ? 's' : ''} bloquant${pointsContexte > 1 ? 's' : ''} restant${pointsContexte > 1 ? 's' : ''}. `, h('a', { href: '#contexte' }, 'Voir le contexte')),
+    segmente({
+      label: `Statut de ${e.num}`,
+      options,
+      valeur: r.statut,
+      auChangement: (v) => {
+        modifierReponse(e.id, 'statut', v);
+        carte.className = `req req-${v || 'todo'}`;
+        changer();
+      },
+    }),
+    h(
+      'div',
+      { class: 'req-fields' },
+      champ({
+        label: 'Constat',
+        valeur: r.constat,
+        multiligne: true,
+        max: LIMITES.texteLong,
+        placeholder: e.theme === 'clauses' ? "Ce qui existe, ce qui manque" : "Ce qui existe, ce qui manque, ou la justification d'une exclusion",
+        auChangement: (v) => modifierReponse(e.id, 'constat', v),
+      }),
+      champ({
+        label: 'Preuves consultées',
+        valeur: r.preuves,
+        multiligne: true,
+        max: LIMITES.texteLong,
+        placeholder: 'Documents, captures, entretiens',
+        auChangement: (v) => modifierReponse(e.id, 'preuves', v),
+      }),
+    ),
+  );
+  return carte;
+}
+
+function vueEcarts() {
+  const panneau = h('div', { class: 'eval-panel' });
+  const nav = h('nav', { class: 'theme-nav', 'aria-label': "Ensembles d'exigences" });
+
+  const dessinerNav = () =>
+    mount(
+      nav,
+      THEMES.map((t) => {
+        const items = EXIGENCES.filter((e) => e.theme === t.id);
+        const faites = items.filter((e) => reponse(e.id).statut).length;
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: 'theme-link',
+            'aria-current': String(t.id === themeActif),
+            onclick: () => {
+              themeActif = t.id;
+              dessinerNav();
+              dessinerPanneau();
+              nav.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            },
+          },
+          h('span', {}, h('span', { class: 'theme-code' }, t.code), t.court),
+          h('span', { class: `progress${faites === items.length ? ' complete' : ''}` }, `${faites}/${items.length}`),
+        );
+      }),
+    );
+
+  function dessinerPanneau() {
+    const theme = THEMES.find((t) => t.id === themeActif);
+    const garde = FILTRES.find((f) => f.valeur === filtreActif).garde;
+    const items = EXIGENCES.filter((e) => e.theme === theme.id && garde(reponse(e.id)));
+    const pointsContexte = controlesContexte(etat).filter((p) => p.niveau === 'alerte').length;
+    mount(
+      panneau,
+      h('div', { class: 'panel-head' }, h('div', {}, h('p', { class: 'eyebrow' }, theme.code), h('h2', {}, theme.nom), h('p', { class: 'muted small' }, theme.description))),
+      h(
+        'div',
+        { class: 'filters' },
+        h('span', { class: 'small muted' }, 'Afficher'),
+        segmente({
+          label: 'Filtrer les exigences',
+          options: FILTRES,
+          valeur: filtreActif,
+          auChangement: (v) => {
+            filtreActif = v || 'tous';
+            dessinerPanneau();
+          },
+        }),
+      ),
+      items.length ? items.map((e) => carteExigence(e, pointsContexte)) : h('p', { class: 'card muted' }, 'Aucune exigence ne correspond à ce filtre.'),
+    );
+  }
+
+  derivees.add(dessinerNav);
+  dessinerNav();
+  dessinerPanneau();
+
+  return [
+    h(
+      'div',
+      { class: 'card intro' },
+      h('p', { class: 'eyebrow' }, 'Étape 2 sur 6'),
+      h('h2', {}, "Analyse d'écarts ISO 27001"),
+      h(
+        'p',
+        {},
+        "On confronte l'existant à chaque exigence de la norme : les 25 exigences des clauses 4 à 10, qui décrivent le système de management, puis les 93 mesures de l'Annexe A. Pour chacune, on note un statut, ce qu'on a constaté et les preuves consultées. Un constat sans preuve ne vaut rien face à un auditeur.",
+      ),
+      h(
+        'p',
+        { class: 'small muted' },
+        "Seules les mesures de l'Annexe A peuvent être déclarées non applicables, avec une justification reprise dans la déclaration d'applicabilité (étape 4). Les écarts relevés ici alimentent l'analyse de risques (étape 3) et le plan d'action (étape 5).",
+      ),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Synthèse'), zoneDerivee(syntheseVue)),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Ce que relèverait l'auditeur"),
+      zoneDerivee(() => listeControles(controlesEcarts(etat), "Rien à signaler : chaque exigence est évaluée, chaque exclusion justifiée et chaque conformité appuyée par une preuve.")),
+    ),
+    h('div', { class: 'eval-layout' }, nav, panneau),
+    h(
+      'div',
+      { class: 'pager' },
+      h('a', { class: 'btn', href: '#contexte' }, '← Étape 1 : contexte'),
+      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 3 : risques (à venir)'),
+    ),
+  ];
+}
+
 /* ---------- Navigation ---------- */
 
 function etapeCourante() {
@@ -487,14 +745,14 @@ function afficher() {
     ),
   );
   derivees.clear();
-  mount(document.getElementById('main'), vueContexte());
+  mount(document.getElementById('main'), courante.id === 'ecarts' ? vueEcarts() : vueContexte());
 }
 
 /* ---------- Barre d'outils ---------- */
 
 function dossierNonVide() {
   const o = etat.organisation;
-  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length);
+  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length);
 }
 
 function remplacer(nouvel, message) {
@@ -547,5 +805,8 @@ fichier.addEventListener('change', async () => {
   }
 });
 
-window.addEventListener('hashchange', afficher);
+window.addEventListener('hashchange', () => {
+  afficher();
+  window.scrollTo(0, 0);
+});
 afficher();

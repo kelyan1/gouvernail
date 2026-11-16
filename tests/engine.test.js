@@ -6,8 +6,11 @@ import {
   declarationPerimetre,
   controlesContexte,
   nettoyerEtat,
+  syntheseEcarts,
+  controlesEcarts,
   LIMITES,
 } from '../js/engine.js';
+import { EXIGENCES } from '../js/data/iso27001.js';
 import { DEMO } from '../js/data/demo.js';
 
 const results = [];
@@ -215,6 +218,101 @@ test('Import : identifiants invalides régénérés', () => {
   brut.enjeux[0].id = '"><img src=x>';
   const e = nettoyerEtat(brut);
   ok(/^enj-[a-z0-9]+$/.test(e.enjeux[0].id), e.enjeux[0].id);
+});
+
+/* ---------- Référentiel ISO 27001 ---------- */
+
+test('Référentiel : 25 exigences de clauses et 93 mesures (37, 8, 14, 34)', () => {
+  const compte = (t) => EXIGENCES.filter((e) => e.theme === t).length;
+  eq([compte('clauses'), compte('A5'), compte('A6'), compte('A7'), compte('A8')], [25, 37, 8, 14, 34]);
+});
+
+test('Référentiel : identifiants uniques', () => {
+  eq(new Set(EXIGENCES.map((e) => e.id)).size, EXIGENCES.length);
+});
+
+test('Référentiel : les 11 nouvelles mesures de 2022 sont signalées', () => {
+  eq(
+    EXIGENCES.filter((e) => e.nouvelle && e.theme !== 'clauses').map((e) => e.id),
+    ['A.5.7', 'A.5.23', 'A.5.30', 'A.7.4', 'A.8.9', 'A.8.10', 'A.8.11', 'A.8.12', 'A.8.16', 'A.8.23', 'A.8.28'],
+  );
+});
+
+/* ---------- Analyse d'écarts ---------- */
+
+const avecEcarts = (ecarts) => ({ ...etatVide(), ecarts });
+
+test('Écarts : conforme 1, partiel 0,5, non conforme 0, non applicable exclu', () => {
+  const s = syntheseEcarts(
+    avecEcarts({
+      'A.6.1': { statut: 'conforme', constat: '', preuves: 'x' },
+      'A.6.2': { statut: 'partiel', constat: 'x', preuves: '' },
+      'A.6.3': { statut: 'non-conforme', constat: 'x', preuves: '' },
+      'A.6.4': { statut: 'na', constat: 'x', preuves: '' },
+    }),
+  );
+  const a6 = s.parTheme.find((t) => t.theme.id === 'A6');
+  eq([a6.evaluees, a6.na], [4, 1]);
+  ok(Math.abs(a6.taux - 0.5) < 1e-9, `taux ${a6.taux}`);
+});
+
+test('Écarts : sans évaluation, pas de taux', () => {
+  eq(syntheseEcarts(etatVide()).tout.taux, null);
+});
+
+test("Écarts : l'exemple évalue les 118 exigences", () => {
+  const s = syntheseEcarts(nettoyerEtat(clone(DEMO)));
+  eq([s.tout.evaluees, s.tout.total, s.annexe.na], [118, 118, 2]);
+  ok(s.clauses.taux < s.annexe.taux, 'la gouvernance doit être plus faible que la technique');
+});
+
+test("Écarts : l'exemple ne déclenche aucun point de l'auditeur", () => {
+  eq(controlesEcarts(nettoyerEtat(clone(DEMO))), []);
+});
+
+test("Écarts : un dossier vide signale ce qui reste à évaluer, par ensemble", () => {
+  const points = controlesEcarts(etatVide());
+  eq(points.length, 5);
+  ok(points[0].message.startsWith('25 exigences'), points[0].message);
+});
+
+test('Écarts : exclusion sans justification, ou indéfendable, signalée', () => {
+  const pts = controlesEcarts(
+    avecEcarts({
+      'A.7.6': { statut: 'na', constat: ' ', preuves: '' },
+      'A.5.24': { statut: 'na', constat: 'Pas besoin', preuves: '' },
+    }),
+  ).filter((p) => p.niveau === 'alerte');
+  eq(pts.map((p) => p.clause), ['A.5.24', 'A.7.6']);
+});
+
+test('Écarts : exclure la protection des données alors que des données personnelles sont traitées', () => {
+  const e = avecEcarts({ 'A.5.34': { statut: 'na', constat: 'Hors sujet', preuves: '' } });
+  e.organisation.roleRgpd = 'sous-traitant';
+  ok(controlesEcarts(e).some((p) => p.clause === 'A.5.34' && p.niveau === 'alerte'), 'incohérence non signalée');
+});
+
+test('Écarts : conforme sans preuve et écart sans constat donnent un conseil', () => {
+  const pts = controlesEcarts(
+    avecEcarts({
+      'A.8.1': { statut: 'conforme', constat: '', preuves: '' },
+      'A.8.2': { statut: 'non-conforme', constat: '', preuves: '' },
+    }),
+  ).filter((p) => p.clause.startsWith('A.8.'));
+  eq(pts.map((p) => p.niveau), ['conseil', 'conseil']);
+});
+
+test('Import : « non applicable » refusé sur une clause, identifiants inconnus ignorés', () => {
+  const brut = clone(DEMO);
+  brut.ecarts['9.2'] = { statut: 'na', constat: 'Pas le temps', preuves: '' };
+  brut.ecarts['A.9.9'] = { statut: 'conforme', constat: '', preuves: '' };
+  brut.ecarts['__proto__'] = { statut: 'conforme' };
+  brut.ecarts['A.8.1'] = { statut: 'excellent', constat: 42, preuves: ['x'] };
+  const e = nettoyerEtat(brut);
+  eq(e.ecarts['9.2'].statut, '');
+  eq(Object.hasOwn(e.ecarts, 'A.9.9'), false);
+  eq(e.ecarts['A.8.1'], { statut: '', constat: '', preuves: '' });
+  eq(Object.keys(e.ecarts).length, 118);
 });
 
 export default results;

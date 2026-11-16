@@ -3,6 +3,8 @@
  * Toute ressemblance avec une entreprise existante serait fortuite.
  */
 
+import { DEMO_ECARTS } from './demo-ecarts.js';
+
 export const DEMO = {
   app: 'gouvernail',
   schema: 1,
@@ -256,4 +258,5 @@ export const DEMO = {
       },
     ],
   },
+  ecarts: DEMO_ECARTS,
 };

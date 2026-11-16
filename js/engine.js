@@ -14,6 +14,7 @@ import {
   TYPES_PERIMETRE,
   STATUTS_PERIMETRE,
 } from './data/reglementaire.js';
+import { THEMES, EXIGENCES, STATUTS, NON_EXCLUABLES } from './data/iso27001.js';
 
 export const APP = 'gouvernail';
 export const SCHEMA = 1;
@@ -48,6 +49,7 @@ export function etatVide() {
     enjeux: [],
     parties: [],
     perimetre: { elements: [], interfaces: [] },
+    ecarts: {},
   };
 }
 
@@ -206,6 +208,73 @@ export function controlesContexte(state) {
   return points;
 }
 
+/* ---------- Analyse d'écarts ---------- */
+
+export const reponseVide = () => ({ statut: '', constat: '', preuves: '' });
+
+/** « Non applicable » n'est permis que pour les mesures de l'Annexe A. */
+export const statutPermis = (exigence, statut) =>
+  statut === '' || (Object.hasOwn(STATUTS, statut) && (statut !== 'na' || exigence.theme !== 'clauses'));
+
+/**
+ * Taux de conformité d'un ensemble d'exigences : conforme = 1, partiel = 0,5, non conforme = 0.
+ * Les mesures non applicables et non évaluées sont exclues du calcul.
+ */
+export function statsExigences(exigences, ecarts) {
+  const s = { total: exigences.length, evaluees: 0, conforme: 0, partiel: 0, 'non-conforme': 0, na: 0, taux: null };
+  let points = 0;
+  for (const e of exigences) {
+    const statut = ecarts[e.id]?.statut;
+    if (!statut || !Object.hasOwn(STATUTS, statut)) continue;
+    s.evaluees += 1;
+    s[statut] += 1;
+    if (STATUTS[statut].valeur != null) points += STATUTS[statut].valeur;
+  }
+  const applicables = s.evaluees - s.na;
+  s.taux = applicables ? points / applicables : null;
+  return s;
+}
+
+export function syntheseEcarts(state) {
+  const parTheme = THEMES.map((t) => ({ theme: t, ...statsExigences(EXIGENCES.filter((e) => e.theme === t.id), state.ecarts) }));
+  return {
+    parTheme,
+    clauses: statsExigences(EXIGENCES.filter((e) => e.theme === 'clauses'), state.ecarts),
+    annexe: statsExigences(EXIGENCES.filter((e) => e.theme !== 'clauses'), state.ecarts),
+    tout: statsExigences(EXIGENCES, state.ecarts),
+  };
+}
+
+/** Ce qu'un auditeur relèverait sur l'analyse d'écarts elle-même. */
+export function controlesEcarts(state) {
+  const points = [];
+  const add = (niveau, ref, message) => points.push({ niveau, clause: ref, message });
+  const vide = (s) => !String(s ?? '').trim();
+  const r = (id) => state.ecarts[id] ?? reponseVide();
+
+  for (const t of THEMES) {
+    const restantes = EXIGENCES.filter((e) => e.theme === t.id && !r(e.id).statut).length;
+    if (restantes) add('conseil', t.code, `${restantes} exigence${restantes > 1 ? 's' : ''} encore à évaluer.`);
+  }
+
+  for (const e of EXIGENCES) {
+    const { statut, constat, preuves } = r(e.id);
+    if (statut === 'na') {
+      if (NON_EXCLUABLES[e.id]) add('alerte', e.num, `Exclusion difficile à défendre : ${NON_EXCLUABLES[e.id]}.`);
+      else if (e.id === 'A.5.34' && !['', 'aucun'].includes(state.organisation.roleRgpd)) {
+        add('alerte', e.num, "Exclusion incohérente : l'organisation traite des données personnelles (étape 1).");
+      } else if (vide(constat)) {
+        add('alerte', e.num, "Mesure exclue sans justification : elle devra figurer dans la déclaration d'applicabilité.");
+      }
+    } else if (statut === 'conforme' && vide(preuves)) {
+      add('conseil', e.num, "Conforme sans preuve citée : l'auditeur demandera à la voir.");
+    } else if ((statut === 'partiel' || statut === 'non-conforme') && vide(constat)) {
+      add('conseil', e.num, "Écart sans constat : décrivez-le pour pouvoir le traiter à l'étape 5.");
+    }
+  }
+  return points;
+}
+
 /* ---------- Validation des fichiers importés ---------- */
 
 const texte = (v, max = LIMITES.texteCourt) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -279,5 +348,17 @@ export function nettoyerEtat(brut) {
     nature: texte(i.nature, LIMITES.texteLong),
     encadrement: texte(i.encadrement),
   }));
+
+  // Ordre du référentiel ; identifiants inconnus ignorés ; « non applicable » refusé sur les clauses.
+  const ecarts = brut.ecarts && typeof brut.ecarts === 'object' && !Array.isArray(brut.ecarts) ? brut.ecarts : {};
+  for (const e of EXIGENCES) {
+    const r = Object.hasOwn(ecarts, e.id) ? ecarts[e.id] : null;
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    etat.ecarts[e.id] = {
+      statut: typeof r.statut === 'string' && statutPermis(e, r.statut) ? r.statut : '',
+      constat: texte(r.constat, LIMITES.texteLong),
+      preuves: texte(r.preuves, LIMITES.texteLong),
+    };
+  }
   return etat;
 }
