@@ -34,9 +34,18 @@ import {
   statsRisques,
   controlesRisques,
   niveauRisque,
+  MESURES,
+  decisionVide,
+  risquesParMesure,
+  miseEnOeuvre,
+  propositionApplicabilite,
+  statsApplicabilite,
+  controlesApplicabilite,
+  csvApplicabilite,
 } from './engine.js';
 import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS } from './data/iso27001.js';
 import { GRAVITES, VRAISEMBLANCES, NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
+import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
 import { h, mount } from './dom.js';
 import { DEMO } from './data/demo.js';
 
@@ -47,7 +56,7 @@ const ETAPES = [
   { id: 'contexte', nom: 'Contexte', prete: true },
   { id: 'ecarts', nom: "Analyse d'écarts", prete: true },
   { id: 'risques', nom: 'Risques', prete: true },
-  { id: 'applicabilite', nom: 'Applicabilité' },
+  { id: 'applicabilite', nom: 'Applicabilité', prete: true },
   { id: 'plan', nom: "Plan d'action" },
   { id: 'pilotage', nom: 'Pilotage' },
 ];
@@ -1090,7 +1099,282 @@ function vueRisques() {
       'div',
       { class: 'pager' },
       h('a', { class: 'btn', href: '#ecarts' }, "← Étape 2 : analyse d'écarts"),
-      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 4 : applicabilité (à venir)'),
+      h('a', { class: 'btn btn-primary', href: '#applicabilite' }, 'Étape 4 : applicabilité →'),
+    ),
+  ];
+}
+
+/* ---------- Étape 4 : déclaration d'applicabilité ---------- */
+
+const FILTRES_DDA = [
+  { valeur: 'tous', label: 'Toutes', garde: () => true },
+  { valeur: 'sans-decision', label: 'Sans décision', garde: (d) => !d.decision },
+  { valeur: 'retenue', label: 'Retenues', garde: (d) => d.decision === 'retenue' },
+  { valeur: 'exclue', label: 'Exclues', garde: (d) => d.decision === 'exclue' },
+];
+const THEMES_ANNEXE = THEMES.filter((t) => t.id !== 'clauses');
+
+let themeDdA = THEMES_ANNEXE[0].id;
+let filtreDdA = 'tous';
+
+const decision = (id) => etat.applicabilite[id] ?? decisionVide();
+const decisionModifiable = (id) => (etat.applicabilite[id] ??= decisionVide());
+
+function badgeMiseEnOeuvre(id) {
+  const k = miseEnOeuvre(etat, id);
+  return h('span', { class: `moe moe-${MISE_EN_OEUVRE[k].classe}`, title: "Lu dans l'analyse d'écarts (étape 2)" }, MISE_EN_OEUVRE[k].label);
+}
+
+function syntheseApplicabilite() {
+  const s = statsApplicabilite(etat);
+  const aFaire = s.etats.partiel + s.etats['non-conforme'];
+  const barre = { total: s.retenues || 1, evaluees: s.retenues - s.etats['non-evaluee'], conforme: s.etats.conforme, partiel: s.etats.partiel, 'non-conforme': s.etats['non-conforme'], na: s.etats.na };
+  return [
+    h(
+      'div',
+      { class: 'tiles' },
+      tuile('Mesures retenues', `${s.retenues}/${s.total}`, s.sansDecision ? `${s.sansDecision} sans décision` : 'toutes les mesures sont décidées', 'tile-accent'),
+      tuile('Mesures exclues', String(s.exclues), 'chacune avec sa justification'),
+      tuile('Déjà mises en œuvre', String(s.etats.conforme), 'conformes à l’étape 2'),
+      tuile('À mettre en œuvre', String(aFaire), "en partie ou pas du tout : elles alimentent le plan d'action"),
+    ),
+    s.retenues > 0 &&
+      h(
+        'div',
+        { class: 'moe-bar' },
+        h('span', { class: 'small muted' }, 'Mise en œuvre des mesures retenues'),
+        barreStatuts(barre),
+        h(
+          'div',
+          { class: 'legend' },
+          h('span', { class: 'key key-conforme' }, 'Mise en œuvre'),
+          h('span', { class: 'key key-partiel' }, 'En partie'),
+          h('span', { class: 'key key-non-conforme' }, 'À mettre en œuvre'),
+          h('span', { class: 'key key-todo' }, 'Non évaluée'),
+        ),
+      ),
+  ];
+}
+
+function carteMesure(e, parRisque) {
+  const carte = h('article', { class: `req dda dda-${decision(e.id).decision || 'todo'}`, id: `dda-${e.id}` });
+  const corps = h('div', {});
+
+  function dessinerCorps() {
+    const d = decision(e.id);
+    const risques = parRisque[e.id] ?? [];
+    if (!d.decision) {
+      mount(corps, h('p', { class: 'small muted dda-hint' }, risques.length ? `Retenue pour traiter ${risques.join(', ')} à l'étape 3 : elle devrait être retenue.` : 'Décidez si la mesure est retenue ou exclue.'));
+      return;
+    }
+    if (d.decision === 'exclue') {
+      mount(
+        corps,
+        h(
+          'div',
+          { class: 'req-fields' },
+          champ({
+            label: "Justification de l'exclusion",
+            valeur: d.justification,
+            multiligne: true,
+            large: true,
+            max: LIMITES.texteLong,
+            placeholder: "ex. Aucun développement externalisé : toute l'équipe est salariée.",
+            auChangement: (v) => (decisionModifiable(e.id).justification = v),
+          }),
+        ),
+      );
+      return;
+    }
+    mount(
+      corps,
+      h(
+        'fieldset',
+        { class: 'criteres motifs' },
+        h('legend', {}, 'Retenue parce que'),
+        h('span', { class: `chip chip-risk${risques.length ? '' : ' chip-vide'}`, title: 'Déduit du registre des risques (étape 3)' }, risques.length ? `Risques ${risques.join(', ')}` : 'Aucun risque'),
+        Object.entries(MOTIFS).map(([k, m]) =>
+          h(
+            'label',
+            { class: 'check-inline', title: m.aide },
+            h('input', {
+              type: 'checkbox',
+              checked: d.motifs.includes(k),
+              onchange: (ev) => {
+                const cible = decisionModifiable(e.id);
+                cible.motifs = Object.keys(MOTIFS).filter((x) => (x === k ? ev.target.checked : cible.motifs.includes(x)));
+                changer();
+              },
+            }),
+            m.label,
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'req-fields' },
+        champ({
+          label: 'Précision (facultatif)',
+          valeur: d.justification,
+          max: LIMITES.texteLong,
+          placeholder: 'ex. Exigée par l’avenant DORA de la banque X',
+          auChangement: (v) => (decisionModifiable(e.id).justification = v),
+        }),
+        champ({
+          label: 'Document de référence',
+          valeur: d.document,
+          placeholder: 'ex. Politique de contrôle d’accès v1.0',
+          auChangement: (v) => (decisionModifiable(e.id).document = v),
+        }),
+      ),
+    );
+  }
+
+  mount(
+    carte,
+    h('div', { class: 'req-head' }, h('span', { class: 'req-num' }, e.num), h('h3', {}, e.titre), badgeMiseEnOeuvre(e.id)),
+    segmente({
+      label: `Décision pour ${e.num}`,
+      options: Object.entries(DECISIONS).map(([k, v]) => ({ valeur: k, label: v.court })),
+      valeur: decision(e.id).decision,
+      auChangement: (v) => {
+        decisionModifiable(e.id).decision = v;
+        carte.className = `req dda dda-${v || 'todo'}`;
+        dessinerCorps();
+        changer();
+      },
+    }),
+    corps,
+  );
+  dessinerCorps();
+  return carte;
+}
+
+function telechargerCsv() {
+  const nom = nomFichier();
+  const blob = new Blob(['﻿', csvApplicabilite(etat)], { type: 'text/csv;charset=utf-8' });
+  telecharger(blob, `gouvernail-dda-${nom}.csv`);
+  toast("Déclaration d'applicabilité exportée.");
+}
+
+function vueApplicabilite() {
+  const panneau = h('div', { class: 'eval-panel' });
+  const nav = h('nav', { class: 'theme-nav', 'aria-label': "Thèmes de l'Annexe A" });
+
+  const dessinerNav = () =>
+    mount(
+      nav,
+      THEMES_ANNEXE.map((t) => {
+        const items = MESURES.filter((e) => e.theme === t.id);
+        const faites = items.filter((e) => decision(e.id).decision).length;
+        return h(
+          'button',
+          {
+            type: 'button',
+            class: 'theme-link',
+            'aria-current': String(t.id === themeDdA),
+            onclick: () => {
+              themeDdA = t.id;
+              dessinerNav();
+              dessinerPanneau();
+              nav.scrollIntoView({ block: 'start', behavior: 'smooth' });
+            },
+          },
+          h('span', {}, h('span', { class: 'theme-code' }, t.code), t.court),
+          h('span', { class: `progress${faites === items.length ? ' complete' : ''}` }, `${faites}/${items.length}`),
+        );
+      }),
+    );
+
+  function dessinerPanneau() {
+    const theme = THEMES_ANNEXE.find((t) => t.id === themeDdA);
+    const garde = FILTRES_DDA.find((f) => f.valeur === filtreDdA).garde;
+    const items = MESURES.filter((e) => e.theme === theme.id && garde(decision(e.id)));
+    const parRisque = risquesParMesure(etat);
+    mount(
+      panneau,
+      h('div', { class: 'panel-head' }, h('div', {}, h('p', { class: 'eyebrow' }, theme.code), h('h2', {}, theme.nom), h('p', { class: 'muted small' }, theme.description))),
+      h(
+        'div',
+        { class: 'filters' },
+        h('span', { class: 'small muted' }, 'Afficher'),
+        segmente({
+          label: 'Filtrer les mesures',
+          options: FILTRES_DDA,
+          valeur: filtreDdA,
+          auChangement: (v) => {
+            filtreDdA = v || 'tous';
+            dessinerPanneau();
+          },
+        }),
+      ),
+      items.length ? items.map((e) => carteMesure(e, parRisque)) : h('p', { class: 'card muted' }, 'Aucune mesure ne correspond à ce filtre.'),
+    );
+  }
+
+  const actions = h('div', { class: 'row-actions' });
+  const dessinerActions = () => {
+    const sansDecision = statsApplicabilite(etat).sansDecision;
+    mount(
+      actions,
+      sansDecision > 0 &&
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn btn-primary',
+            onclick: () => {
+              const { applicabilite, ajouts } = propositionApplicabilite(etat);
+              etat.applicabilite = applicabilite;
+              changer();
+              dessinerPanneau();
+              toast(`${ajouts} décision${ajouts > 1 ? 's' : ''} proposée${ajouts > 1 ? 's' : ''} : vérifiez-les une à une.`);
+            },
+          },
+          `Proposer les ${sansDecision} décisions manquantes`,
+        ),
+      h('button', { type: 'button', class: 'btn', onclick: telechargerCsv }, 'Exporter pour Excel (CSV)'),
+    );
+  };
+
+  derivees.add(dessinerNav);
+  derivees.add(dessinerActions);
+  dessinerNav();
+  dessinerPanneau();
+  dessinerActions();
+
+  return [
+    h(
+      'div',
+      { class: 'card intro' },
+      h('p', { class: 'eyebrow' }, 'Étape 4 sur 6'),
+      h('h2', {}, "Déclaration d'applicabilité"),
+      h(
+        'p',
+        {},
+        "La déclaration d'applicabilité (DdA, ou SoA en anglais) reprend les 93 mesures de l'Annexe A. Pour chacune, elle dit si l'entreprise la retient ou l'exclut, pourquoi, et où elle en est. C'est un document obligatoire : l'auditeur le lit en premier, et le certificat cite sa version.",
+      ),
+      h(
+        'p',
+        { class: 'small muted' },
+        "Rien n'est ressaisi : les risques qui justifient une mesure viennent de l'étape 3, et l'état de mise en œuvre vient de l'analyse d'écarts. Il reste à décider, à cocher les autres raisons (loi, contrat, bonne pratique) et à justifier chaque exclusion.",
+      ),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Synthèse', '6.1.3 d'), zoneDerivee(syntheseApplicabilite), actions),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Ce que relèverait l'auditeur"),
+      zoneDerivee(() =>
+        listeControles(controlesApplicabilite(etat), "Rien à signaler : chaque mesure est décidée, chaque exclusion justifiée, et aucune mesure exclue n'est utilisée pour traiter un risque."),
+      ),
+    ),
+    h('div', { class: 'eval-layout' }, nav, panneau),
+    h(
+      'div',
+      { class: 'pager' },
+      h('a', { class: 'btn', href: '#risques' }, '← Étape 3 : risques'),
+      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, "Étape 5 : plan d'action (à venir)"),
     ),
   ];
 }
@@ -1113,7 +1397,7 @@ function afficher() {
     ),
   );
   derivees.clear();
-  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques };
+  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques, applicabilite: vueApplicabilite };
   mount(document.getElementById('main'), vues[courante.id]());
 }
 
@@ -1121,7 +1405,7 @@ function afficher() {
 
 function dossierNonVide() {
   const o = etat.organisation;
-  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length || etat.risques.liste.length);
+  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length || etat.risques.liste.length || Object.keys(etat.applicabilite).length);
 }
 
 function remplacer(nouvel, message) {
@@ -1141,20 +1425,27 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   remplacer(etatVide(), 'Dossier réinitialisé.');
 });
 
-document.getElementById('btn-export').addEventListener('click', () => {
+function nomFichier() {
   const nom = (etat.organisation.nom || 'dossier')
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-|-$/g, '');
-  const blob = new Blob([JSON.stringify(etat, null, 2)], { type: 'application/json' });
+  return nom || 'dossier';
+}
+
+function telecharger(blob, nom) {
   const url = URL.createObjectURL(blob);
-  const a = h('a', { href: url, download: `gouvernail-${nom || 'dossier'}.json` });
+  const a = h('a', { href: url, download: nom });
   document.body.append(a);
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+document.getElementById('btn-export').addEventListener('click', () => {
+  telecharger(new Blob([JSON.stringify(etat, null, 2)], { type: 'application/json' }), `gouvernail-${nomFichier()}.json`);
   toast('Dossier exporté.');
 });
 

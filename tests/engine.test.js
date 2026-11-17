@@ -14,6 +14,14 @@ import {
   controlesRisques,
   statsRisques,
   LIMITES,
+  MESURES,
+  risquesParMesure,
+  miseEnOeuvre,
+  propositionApplicabilite,
+  statsApplicabilite,
+  controlesApplicabilite,
+  celluleCsv,
+  csvApplicabilite,
 } from '../js/engine.js';
 import { EXIGENCES } from '../js/data/iso27001.js';
 import { DEMO } from '../js/data/demo.js';
@@ -419,6 +427,104 @@ test('Import : un dossier sans registre des risques reste valide', () => {
   const brut = clone(DEMO);
   delete brut.risques;
   eq(nettoyerEtat(brut).risques, { seuil: 6, liste: [] });
+});
+
+/* ---------- Déclaration d'applicabilité ---------- */
+
+const demoNettoyee = () => nettoyerEtat(clone(DEMO));
+
+test('DdA : 93 mesures, sans les clauses', () => {
+  eq(MESURES.length, 93);
+  ok(MESURES.every((e) => e.id.startsWith('A.')), 'une clause s’est glissée dans les mesures');
+});
+
+test('DdA : risques déduits du registre (R1 et R9 retiennent A.5.24)', () => {
+  const m = risquesParMesure(demoNettoyee());
+  eq(m['A.5.24'], ['R1', 'R9']);
+  eq(m['A.7.6'], undefined);
+});
+
+test('DdA : mise en œuvre lue dans l’analyse d’écarts', () => {
+  const s = demoNettoyee();
+  eq(miseEnOeuvre(s, 'A.5.17'), 'conforme');
+  eq(miseEnOeuvre(s, 'A.7.6'), 'na');
+  eq(miseEnOeuvre(etatVide(), 'A.5.17'), 'non-evaluee');
+});
+
+test('DdA : la démo couvre les 93 mesures, 91 retenues, 2 exclues, sans point bloquant', () => {
+  const s = demoNettoyee();
+  const st = statsApplicabilite(s);
+  eq([st.retenues, st.exclues, st.sansDecision], [91, 2, 0]);
+  eq(controlesApplicabilite(s), []);
+});
+
+test('DdA : proposition à partir de l’étape 2, sans toucher aux décisions prises', () => {
+  const s = etatVide();
+  s.ecarts['A.7.6'] = { statut: 'na', constat: 'Pas de zone sécurisée', preuves: '' };
+  s.applicabilite['A.5.1'] = { decision: 'exclue', motifs: [], justification: 'test', document: '' };
+  const { applicabilite, ajouts } = propositionApplicabilite(s);
+  eq(ajouts, 92);
+  eq(applicabilite['A.5.1'].decision, 'exclue');
+  eq([applicabilite['A.7.6'].decision, applicabilite['A.7.6'].justification], ['exclue', 'Pas de zone sécurisée']);
+  eq(applicabilite['A.8.13'].decision, 'retenue');
+  eq(s.applicabilite['A.8.13'], undefined, 'l’état d’origine ne doit pas être modifié');
+});
+
+test('DdA : mesures sans décision signalées', () => {
+  const pts = controlesApplicabilite(etatVide());
+  ok(pts.some((p) => p.niveau === 'alerte' && p.message.startsWith('93 mesures sans décision')), 'alerte attendue');
+});
+
+test('DdA : exclusion d’une mesure utilisée par un risque', () => {
+  const s = demoNettoyee();
+  s.applicabilite['A.8.13'].decision = 'exclue';
+  s.applicabilite['A.8.13'].justification = 'test';
+  const pts = controlesApplicabilite(s).filter((p) => p.clause === 'A.8.13');
+  ok(pts.some((p) => p.niveau === 'alerte' && p.message.includes('R1')), 'alerte attendue sur R1');
+  ok(pts.some((p) => p.niveau === 'conseil'), 'conseil attendu : la mesure est déjà en partie appliquée');
+});
+
+test('DdA : exclusions indéfendables ou sans justification', () => {
+  const s = demoNettoyee();
+  s.applicabilite['A.6.3'].decision = 'exclue';
+  s.applicabilite['A.5.34'].decision = 'exclue';
+  s.applicabilite['A.7.6'].justification = ' ';
+  const msgs = controlesApplicabilite(s).filter((p) => p.niveau === 'alerte').map((p) => `${p.clause} ${p.message}`);
+  ok(msgs.some((m) => m.startsWith('A.6.3 Exclusion difficile')), 'A.6.3 non excluable');
+  ok(msgs.some((m) => m.startsWith('A.5.34 Exclusion incohérente')), 'A.5.34 et RGPD');
+  ok(msgs.some((m) => m.startsWith('A.7.6 Mesure exclue sans justification')), 'justification vide');
+});
+
+test('DdA : mesure retenue sans aucune raison, puis retenue alors que non applicable à l’étape 2', () => {
+  const s = demoNettoyee();
+  s.applicabilite['A.7.1'].motifs = [];
+  s.applicabilite['A.8.30'].decision = 'retenue';
+  const pts = controlesApplicabilite(s);
+  ok(pts.some((p) => p.niveau === 'conseil' && p.message.startsWith('2 mesures retenues sans justification')), 'A.7.1 et A.8.30 sans raison');
+  ok(pts.some((p) => p.clause === 'A.8.30' && p.niveau === 'alerte'), 'incohérence avec l’étape 2');
+});
+
+test('DdA : export CSV avec cellules neutralisées pour les tableurs', () => {
+  eq(celluleCsv('=1+1'), `"'=1+1"`);
+  eq(celluleCsv('-cmd'), `"'-cmd"`);
+  eq(celluleCsv('dit "oui"'), '"dit ""oui"""');
+  const lignes = csvApplicabilite(demoNettoyee()).split('\r\n');
+  eq(lignes.length, 94);
+  ok(lignes[0].startsWith('"Mesure";"Intitulé";"Décision"'), 'en-tête');
+  ok(lignes.find((l) => l.startsWith('"A.8.13"')).includes('Risques R1'), 'risques dans la justification');
+  ok(lignes.find((l) => l.startsWith('"A.7.6"')).includes('"Exclue"'), 'exclusion');
+});
+
+test('Import : déclaration d’applicabilité nettoyée', () => {
+  const brut = clone(DEMO);
+  brut.applicabilite['A.5.1'] = { decision: 'peut-etre', motifs: ['legal', 'legal', 'x', 3], justification: 42, document: 'Doc' };
+  brut.applicabilite['4.1'] = { decision: 'exclue' };
+  brut.applicabilite['A.99.1'] = { decision: 'exclue' };
+  const r = nettoyerEtat(brut);
+  eq(r.applicabilite['A.5.1'], { decision: '', motifs: ['legal'], justification: '', document: 'Doc' });
+  eq([r.applicabilite['4.1'], r.applicabilite['A.99.1']], [undefined, undefined]);
+  delete brut.applicabilite;
+  eq(nettoyerEtat(brut).applicabilite, {});
 });
 
 export default results;

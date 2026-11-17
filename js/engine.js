@@ -16,6 +16,9 @@ import {
 } from './data/reglementaire.js';
 import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS, NON_EXCLUABLES } from './data/iso27001.js';
 import { NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
+import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
+
+const MISE_EN_OEUVRE_LIBELLES = Object.fromEntries(Object.entries(MISE_EN_OEUVRE).map(([k, v]) => [k, v.label]));
 
 export const APP = 'gouvernail';
 export const SCHEMA = 1;
@@ -52,6 +55,7 @@ export function etatVide() {
     perimetre: { elements: [], interfaces: [] },
     ecarts: {},
     risques: { seuil: 6, liste: [] },
+    applicabilite: {},
   };
 }
 
@@ -377,6 +381,134 @@ export function controlesRisques(state) {
   return points;
 }
 
+/* ---------- Déclaration d'applicabilité ---------- */
+
+export const MESURES = EXIGENCES.filter((e) => e.theme !== 'clauses');
+
+export const decisionVide = () => ({ decision: '', motifs: [], justification: '', document: '' });
+
+/** Références des risques (R1, R2…) qui retiennent chaque mesure, d'après le registre. */
+export function risquesParMesure(state) {
+  const m = {};
+  state.risques.liste.forEach((r, i) => {
+    for (const id of r.mesures) (m[id] ??= []).push(refRisque(i));
+  });
+  return m;
+}
+
+/** État de mise en œuvre lu dans l'analyse d'écarts : la DdA ne le ressaisit pas. */
+export const miseEnOeuvre = (state, id) => state.ecarts[id]?.statut || 'non-evaluee';
+
+/**
+ * Propose une décision pour les mesures qui n'en ont pas : exclue si elle a été jugée
+ * non applicable à l'étape 2 (avec la même justification), retenue sinon.
+ * Les décisions déjà prises ne sont jamais modifiées.
+ */
+export function propositionApplicabilite(state) {
+  const applicabilite = structuredClone(state.applicabilite);
+  let ajouts = 0;
+  for (const e of MESURES) {
+    if (applicabilite[e.id]?.decision) continue;
+    const ecart = state.ecarts[e.id];
+    const exclue = ecart?.statut === 'na';
+    applicabilite[e.id] = {
+      ...decisionVide(),
+      ...applicabilite[e.id],
+      decision: exclue ? 'exclue' : 'retenue',
+      justification: applicabilite[e.id]?.justification || (exclue ? ecart.constat : ''),
+    };
+    ajouts += 1;
+  }
+  return { applicabilite, ajouts };
+}
+
+export function statsApplicabilite(state) {
+  const s = { total: MESURES.length, retenues: 0, exclues: 0, sansDecision: 0, etats: { conforme: 0, partiel: 0, 'non-conforme': 0, 'non-evaluee': 0, na: 0 } };
+  for (const e of MESURES) {
+    const d = state.applicabilite[e.id]?.decision;
+    if (d === 'retenue') {
+      s.retenues += 1;
+      s.etats[miseEnOeuvre(state, e.id)] += 1;
+    } else if (d === 'exclue') s.exclues += 1;
+    else s.sansDecision += 1;
+  }
+  return s;
+}
+
+/** Ce qu'un auditeur relèverait sur la déclaration d'applicabilité (6.1.3 b à d). */
+export function controlesApplicabilite(state) {
+  const points = [];
+  const add = (niveau, ref, message) => points.push({ niveau, clause: ref, message });
+  const vide = (s) => !String(s ?? '').trim();
+  const parRisque = risquesParMesure(state);
+  const pluriel = (n, mot) => `${n} ${mot}${n > 1 ? 's' : ''}`;
+
+  const sansDecision = MESURES.filter((e) => !state.applicabilite[e.id]?.decision).length;
+  if (sansDecision) {
+    add('alerte', '6.1.3', `${pluriel(sansDecision, 'mesure')} sans décision : la déclaration doit couvrir les ${MESURES.length} mesures de l'Annexe A.`);
+  }
+
+  let sansMotif = 0;
+  for (const e of MESURES) {
+    const d = state.applicabilite[e.id];
+    if (!d?.decision) continue;
+    const risques = parRisque[e.id] ?? [];
+    if (d.decision === 'exclue') {
+      if (NON_EXCLUABLES[e.id]) add('alerte', e.num, `Exclusion difficile à défendre : ${NON_EXCLUABLES[e.id]}.`);
+      else if (e.id === 'A.5.34' && !['', 'aucun'].includes(state.organisation.roleRgpd)) {
+        add('alerte', e.num, "Exclusion incohérente : l'organisation traite des données personnelles (étape 1).");
+      } else if (vide(d.justification)) add('alerte', e.num, 'Mesure exclue sans justification.');
+      if (risques.length) add('alerte', e.num, `Exclue alors qu'elle est retenue pour traiter ${risques.join(', ')} (étape 3).`);
+      if (['conforme', 'partiel'].includes(state.ecarts[e.id]?.statut)) {
+        add('conseil', e.num, "Exclue alors qu'elle est déjà appliquée selon l'analyse d'écarts : la retenir coûte peu.");
+      }
+    } else {
+      if (state.ecarts[e.id]?.statut === 'na') add('alerte', e.num, "Retenue mais déclarée non applicable à l'étape 2 : mettez les deux étapes en accord.");
+      if (!risques.length && !d.motifs.length) sansMotif += 1;
+    }
+  }
+  if (sansMotif) {
+    add(
+      'conseil',
+      '6.1.3',
+      `${sansMotif > 1 ? `${sansMotif} mesures retenues` : '1 mesure retenue'} sans justification : ni risque, ni obligation, ni bonne pratique. L'auditeur demandera pourquoi elle${sansMotif > 1 ? 's sont' : ' est'} là.`,
+    );
+  }
+  return points;
+}
+
+/** Une cellule CSV sûre : guillemets doublés et formules neutralisées pour les tableurs. */
+export function celluleCsv(valeur) {
+  let v = String(valeur ?? '');
+  if (/^[=+\-@\t\r]/.test(v)) v = `'${v}`;
+  return `"${v.replace(/"/g, '""')}"`;
+}
+
+/** La déclaration d'applicabilité au format CSV (séparateur point-virgule, pour Excel en français). */
+export function csvApplicabilite(state) {
+  const parRisque = risquesParMesure(state);
+  const entete = ['Mesure', 'Intitulé', 'Décision', "Justification de l'inclusion", "Justification de l'exclusion", 'Mise en œuvre', 'Document de référence'];
+  const lignes = MESURES.map((e) => {
+    const d = state.applicabilite[e.id] ?? decisionVide();
+    const retenue = d.decision === 'retenue';
+    const motifs = [
+      (parRisque[e.id] ?? []).length ? `Risques ${parRisque[e.id].join(', ')}` : '',
+      ...d.motifs.map((m) => MOTIFS[m].label),
+      retenue ? d.justification.trim() : '',
+    ].filter(Boolean);
+    return [
+      e.num,
+      e.titre,
+      DECISIONS[d.decision]?.label ?? 'Sans décision',
+      retenue ? motifs.join(' ; ') : '',
+      d.decision === 'exclue' ? d.justification.trim() : '',
+      retenue ? MISE_EN_OEUVRE_LIBELLES[miseEnOeuvre(state, e.id)] : '',
+      d.document.trim(),
+    ];
+  });
+  return [entete, ...lignes].map((l) => l.map(celluleCsv).join(';')).join('\r\n');
+}
+
 /* ---------- Validation des fichiers importés ---------- */
 
 const texte = (v, max = LIMITES.texteCourt) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -488,5 +620,18 @@ export function nettoyerEtat(brut) {
       accepte: r.accepte === true,
     };
   });
+
+  // Déclaration d'applicabilité : mesures de l'Annexe A uniquement, dans l'ordre du référentiel.
+  const applicabilite = brut.applicabilite && typeof brut.applicabilite === 'object' && !Array.isArray(brut.applicabilite) ? brut.applicabilite : {};
+  for (const e of MESURES) {
+    const d = Object.hasOwn(applicabilite, e.id) ? applicabilite[e.id] : null;
+    if (!d || typeof d !== 'object' || Array.isArray(d)) continue;
+    etat.applicabilite[e.id] = {
+      decision: parmi(d.decision, DECISIONS),
+      motifs: Object.keys(MOTIFS).filter((m) => Array.isArray(d.motifs) && d.motifs.includes(m)),
+      justification: texte(d.justification, LIMITES.texteLong),
+      document: texte(d.document),
+    };
+  }
   return etat;
 }

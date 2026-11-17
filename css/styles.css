@@ -278,6 +278,25 @@ main { padding-bottom: 48px; }
 .chip-x:hover { color: var(--danger); }
 .refs-add { font: inherit; font-size: 0.85rem; color: var(--text); background: var(--surface); border: 1px dashed var(--border); border-radius: 8px; padding: 6px 8px; max-width: 100%; justify-self: start; }
 
+/* ---------- Déclaration d'applicabilité ---------- */
+.dda-retenue { border-left-color: var(--accent); }
+.dda-exclue { border-left-color: var(--muted); }
+.dda .req-head { margin-bottom: 10px; }
+.dda .segmented { margin-bottom: 10px; }
+.dda-hint { margin: 0; }
+.seg-retenue[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.seg-exclue[aria-pressed='true'] { background: var(--surface-2); color: var(--text); }
+.moe { margin-left: auto; font-size: 0.74rem; font-weight: 650; padding: 2px 9px; border-radius: 99px; white-space: nowrap; }
+.moe-ok { background: var(--ok-soft); color: var(--ok); }
+.moe-partiel { background: var(--warn-soft); color: var(--warn); }
+.moe-ko { background: var(--danger-soft); color: var(--danger); }
+.moe-todo { background: var(--surface-2); color: var(--muted); }
+.motifs { gap: 8px 16px; }
+.chip-risk { padding-right: 9px; border-color: var(--accent); font-weight: 600; }
+.chip-risk.chip-vide { border-color: var(--border); color: var(--muted); font-weight: 500; }
+.moe-bar { display: grid; gap: 6px; margin-bottom: 14px; }
+.moe-bar .legend { margin: 4px 0 0; }
+
 /* ---------- Toast, pied de page ---------- */
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 10px; font-size: 0.9rem; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 20; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }

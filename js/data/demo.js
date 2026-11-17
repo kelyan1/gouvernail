@@ -5,6 +5,7 @@
 
 import { DEMO_ECARTS } from './demo-ecarts.js';
 import { DEMO_RISQUES } from './demo-risques.js';
+import { DEMO_APPLICABILITE } from './demo-applicabilite.js';
 
 export const DEMO = {
   app: 'gouvernail',
@@ -261,4 +262,5 @@ export const DEMO = {
   },
   ecarts: DEMO_ECARTS,
   risques: DEMO_RISQUES,
+  applicabilite: DEMO_APPLICABILITE,
 };
