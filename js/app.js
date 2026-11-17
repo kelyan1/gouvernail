@@ -54,11 +54,18 @@ import {
   statsPlan,
   controlesPlan,
   csvPlan,
+  joursEntre,
+  preparation,
+  couvertureReferentiel,
+  referentielDora,
+  prochainesEcheances,
+  syntheseDirection,
 } from './engine.js';
 import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS } from './data/iso27001.js';
 import { GRAVITES, VRAISEMBLANCES, NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
 import { STATUTS_ACTION, PRIORITES } from './data/plan.js';
+import { NIS2_EXIGENCES, ETATS_COUVERTURE } from './data/correspondances.js';
 import { h, mount } from './dom.js';
 import { DEMO } from './data/demo.js';
 
@@ -71,7 +78,7 @@ const ETAPES = [
   { id: 'risques', nom: 'Risques', prete: true },
   { id: 'applicabilite', nom: 'Applicabilité', prete: true },
   { id: 'plan', nom: "Plan d'action", prete: true },
-  { id: 'pilotage', nom: 'Pilotage' },
+  { id: 'pilotage', nom: 'Pilotage', prete: true },
 ];
 
 let etat = charger();
@@ -1677,8 +1684,210 @@ function vuePlan() {
       'div',
       { class: 'pager' },
       h('a', { class: 'btn', href: '#applicabilite' }, '← Étape 4 : applicabilité'),
-      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 6 : pilotage (à venir)'),
+      h('a', { class: 'btn btn-primary', href: '#pilotage' }, 'Étape 6 : pilotage →'),
     ),
+  ];
+}
+
+/* ---------- Étape 6 : pilotage ---------- */
+
+function badgeCouverture(ligne) {
+  const e = ETATS_COUVERTURE[ligne.etat];
+  return h('span', { class: `moe moe-${e.classe}` }, e.label, ligne.taux != null && ligne.etat !== 'couvert' ? ` · ${pct(ligne.taux)}` : '');
+}
+
+function tableCouverture(lignes) {
+  return h(
+    'div',
+    { class: 'table-scroll' },
+    h(
+      'table',
+      { class: 'table mapping' },
+      h(
+        'thead',
+        {},
+        h('tr', {}, h('th', { scope: 'col' }, 'Exigence'), h('th', { scope: 'col' }, 'ISO 27001'), h('th', { scope: 'col' }, 'Couverture'), h('th', { scope: 'col' }, 'Actions ouvertes')),
+      ),
+      h(
+        'tbody',
+        {},
+        lignes.map((l) =>
+          h(
+            'tr',
+            {},
+            h('th', { scope: 'row' }, h('span', { class: 'art' }, l.article), l.titre),
+            h('td', { class: 'small refs-cell' }, l.refs.join(', ')),
+            h('td', {}, badgeCouverture(l)),
+            h('td', { class: 'small' }, l.actions.length ? l.actions.join(', ') : '–'),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function vuePilotage() {
+  const jour = dateDuJour();
+  const org = etat.organisation;
+  const e = syntheseEcarts(etat);
+  const r = statsRisques(etat);
+  const p = statsPlan(etat, jour);
+  const jalon = etat.plan.jalon;
+  const jours = jalon ? joursEntre(jour, jalon) : null;
+  const prep = preparation(etat, jour);
+  const echeances = prochainesEcheances(etat, jour);
+  const nis2 = qualifierNis2(org);
+  const dora = referentielDora(etat);
+  const imprimer = () => h('button', { type: 'button', class: 'btn btn-primary no-print', onclick: () => window.print() }, 'Imprimer le rapport (PDF)');
+
+  return [
+    h(
+      'div',
+      { class: 'print-only print-head' },
+      h('p', { class: 'eyebrow' }, 'Rapport de pilotage du SMSI'),
+      h('h1', {}, org.nom || 'Organisation'),
+      h(
+        'p',
+        { class: 'small muted' },
+        [etat.document.redacteur && `Rédigé par : ${etat.document.redacteur}`, etat.document.version && `version ${etat.document.version}`, `édité le ${fmtDate(jour)}`].filter(Boolean).join(' · '),
+      ),
+    ),
+    h(
+      'div',
+      { class: 'card intro no-print' },
+      h('p', { class: 'eyebrow' }, 'Étape 6 sur 6'),
+      h('h2', {}, 'Pilotage du SMSI'),
+      h(
+        'p',
+        {},
+        "Cette page rassemble les cinq étapes pour la direction : où en est-on, qu'est-ce qui bloque encore la certification, et ce que le travail ISO 27001 couvre déjà de NIS2 et de DORA. C'est le support de la revue de direction (9.3) et le rapport qu'on remet en fin de mission.",
+      ),
+      h('p', { class: 'small muted' }, "Rien n'est saisi ici : tout se recalcule à partir des étapes précédentes."),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte('Synthèse pour la direction', '9.3'),
+      h('div', { class: 'exec' }, syntheseDirection(etat, jour).map((t) => h('p', {}, t))),
+      h('div', { class: 'row-actions' }, imprimer()),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte('Indicateurs', '9.1'),
+      h(
+        'div',
+        { class: 'tiles' },
+        tuile("Avant l'audit", jours == null ? '–' : jours >= 0 ? `${fmtEntier.format(jours)} j` : 'Dépassé', jalon ? `audit visé le ${fmtDate(jalon)}` : 'date à fixer à l’étape 5', 'tile-accent'),
+        tuile('Conformité des clauses', pct(e.clauses.taux), 'obligatoires pour la certification', 'tile-accent'),
+        tuile("Conformité de l'Annexe A", pct(e.annexe.taux), `${e.annexe.evaluees} mesures évaluées`),
+        tuile('Risques graves après traitement', String(r.residuel.critique + r.residuel.eleve), `contre ${r.brut.critique + r.brut.eleve} aujourd'hui`),
+        tuile("Plan d'action", pct(p.nb ? p.parStatut.terminee / p.nb : null), `${p.parStatut.terminee} action${p.parStatut.terminee > 1 ? 's' : ''} terminée${p.parStatut.terminee > 1 ? 's' : ''} sur ${p.nb}`, p.enRetard ? 'tile-danger' : ''),
+      ),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Préparation à l'audit"),
+      pourquoi("Un point bloquant, c'est ce qu'un auditeur relèverait comme non-conformité. L'objectif est d'arriver à zéro partout avant l'audit de certification."),
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          { class: 'table' },
+          h(
+            'thead',
+            {},
+            h('tr', {}, h('th', { scope: 'col' }, 'Étape'), h('th', { scope: 'col', class: 'num' }, 'Points bloquants'), h('th', { scope: 'col', class: 'num' }, 'Conseils'), h('th', { scope: 'col' }, 'État')),
+          ),
+          h(
+            'tbody',
+            {},
+            prep.map((x, i) =>
+              h(
+                'tr',
+                {},
+                h('th', { scope: 'row' }, h('a', { href: `#${x.id}` }, `${i + 1}. ${x.nom}`)),
+                h('td', { class: 'num' }, String(x.alertes)),
+                h('td', { class: 'num' }, String(x.conseils)),
+                h('td', {}, h('span', { class: `moe moe-${x.alertes ? 'ko' : x.conseils ? 'partiel' : 'ok'}` }, x.alertes ? 'À corriger' : x.conseils ? 'À améliorer' : 'Prêt')),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte('Prochaines échéances', '6.2'),
+      echeances.length
+        ? h(
+            'div',
+            { class: 'table-scroll' },
+            h(
+              'table',
+              { class: 'table' },
+              h(
+                'thead',
+                {},
+                h('tr', {}, h('th', { scope: 'col' }, 'Échéance'), h('th', { scope: 'col' }, 'Action'), h('th', { scope: 'col' }, 'Responsable'), h('th', { scope: 'col' }, 'Priorité')),
+              ),
+              h(
+                'tbody',
+                {},
+                echeances.map((x) =>
+                  h(
+                    'tr',
+                    {},
+                    h('td', { class: `due${x.retard ? ' due-late' : ''}` }, fmtDate(x.echeance), x.retard && ' (en retard)'),
+                    h('th', { scope: 'row' }, h('span', { class: 'art' }, x.ref), x.titre || 'Action sans titre'),
+                    h('td', {}, x.responsable || '–'),
+                    h('td', {}, h('span', { class: `prio prio-${x.priorite}` }, PRIORITES[x.priorite].label)),
+                  ),
+                ),
+              ),
+            ),
+          )
+        : h('p', { class: 'muted' }, "Aucune action ouverte avec une échéance. Le plan d'action se construit à l'étape 5."),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte('NIS2 : ce que le SMSI couvre déjà'),
+      pourquoi(
+        ['essentielle', 'importante'].includes(nis2.statut)
+          ? `Qualification à l'étape 1 : entité ${nis2.statut}. Les mesures de l'article 21 recoupent largement l'Annexe A d'ISO 27001 : chaque ligne reprend le taux de conformité des exigences ISO correspondantes.`
+          : "Selon l'étape 1, l'organisation n'est pas, ou pas encore, qualifiée au titre de NIS2. La correspondance reste utile : les clients et les assureurs posent souvent les mêmes questions.",
+      ),
+      tableCouverture(couvertureReferentiel(etat, NIS2_EXIGENCES)),
+    ),
+
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte(dora ? `DORA : ${dora.titre.charAt(0).toLowerCase()}${dora.titre.slice(1)}` : 'DORA'),
+      dora
+        ? [
+            pourquoi(
+              org.roleDora === 'prestataire-tic'
+                ? "DORA ne s'applique pas directement à un prestataire, mais ses clients financiers doivent faire figurer ces clauses dans leurs contrats. Pouvoir montrer qu'on les tient déjà est un argument commercial fort."
+                : "Pour une entité financière, DORA s'applique directement. ISO 27001 en couvre une bonne partie, mais pas les obligations propres au secteur (classification des incidents, registre d'information des prestataires, tests avancés).",
+            ),
+            tableCouverture(couvertureReferentiel(etat, dora.lignes)),
+          ]
+        : h('p', { class: 'muted' }, "Aucun lien avec le secteur financier n'est indiqué à l'étape 1."),
+    ),
+
+    h('p', { class: 'small muted' }, "Correspondances indicatives entre textes, à confirmer avec le juridique : les intitulés sont résumés, le texte officiel fait foi."),
+
+    h('div', { class: 'pager' }, h('a', { class: 'btn', href: '#plan' }, "← Étape 5 : plan d'action"), imprimer()),
   ];
 }
 
@@ -1700,7 +1909,7 @@ function afficher() {
     ),
   );
   derivees.clear();
-  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques, applicabilite: vueApplicabilite, plan: vuePlan };
+  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques, applicabilite: vueApplicabilite, plan: vuePlan, pilotage: vuePilotage };
   mount(document.getElementById('main'), vues[courante.id]());
 }
 

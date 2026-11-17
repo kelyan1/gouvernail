@@ -32,7 +32,14 @@ import {
   statsPlan,
   controlesPlan,
   csvPlan,
+  joursEntre,
+  preparation,
+  couvertureReferentiel,
+  referentielDora,
+  prochainesEcheances,
+  syntheseDirection,
 } from '../js/engine.js';
+import { NIS2_EXIGENCES, DORA_PRESTATAIRE, DORA_ENTITE } from '../js/data/correspondances.js';
 import { EXIGENCES } from '../js/data/iso27001.js';
 import { DEMO } from '../js/data/demo.js';
 
@@ -640,6 +647,63 @@ test('Import : plan d’action nettoyé', () => {
   delete brut.plan;
   eq(nettoyerEtat(brut).plan, { jalon: '', actions: [] });
   eq(nouvelleAction().statut, 'a-faire');
+});
+
+/* ---------- Pilotage ---------- */
+
+test('Pilotage : jours entre deux dates, années bissextiles comprises', () => {
+  eq([joursEntre('2026-11-17', '2028-05-15'), joursEntre('2028-02-28', '2028-03-01'), joursEntre('2027-01-02', '2027-01-01')], [545, 2, -1]);
+});
+
+test('Pilotage : correspondances valides (exigences ISO existantes)', () => {
+  const toutes = [...NIS2_EXIGENCES, ...DORA_PRESTATAIRE, ...DORA_ENTITE];
+  ok(toutes.every((l) => l.refs.length && l.refs.every((id) => EXIGENCES.some((e) => e.id === id))), 'référence inconnue');
+  eq(new Set(toutes.map((l) => l.id)).size, toutes.length);
+  eq(NIS2_EXIGENCES.filter((l) => l.article.startsWith('Art. 21')).length, 10);
+});
+
+test('Pilotage : la démo n’a aucun point bloquant, trois conseils', () => {
+  const prep = preparation(demoNettoyee(), JOUR);
+  eq(prep.map((x) => x.alertes), [0, 0, 0, 0, 0]);
+  eq(prep.map((x) => x.conseils), [1, 0, 1, 0, 1]);
+});
+
+test('Pilotage : couverture d’un référentiel', () => {
+  const s = demoNettoyee();
+  const h = couvertureReferentiel(s, NIS2_EXIGENCES).find((l) => l.id === 'nis2-21h');
+  eq([h.etat, h.taux, h.actions], ['partiel', 0.5, ['PA18']]);
+  s.ecarts['A.8.24'].statut = 'conforme';
+  eq(couvertureReferentiel(s, NIS2_EXIGENCES).find((l) => l.id === 'nis2-21h').etat, 'couvert');
+  eq(couvertureReferentiel(etatVide(), NIS2_EXIGENCES)[0].etat, 'non-evalue');
+});
+
+test('Pilotage : référentiel DORA selon le rôle de l’étape 1', () => {
+  const s = demoNettoyee();
+  eq(referentielDora(s).lignes, DORA_PRESTATAIRE);
+  s.organisation.roleDora = 'entite-financiere';
+  eq(referentielDora(s).lignes, DORA_ENTITE);
+  s.organisation.roleDora = 'aucun';
+  eq(referentielDora(s), null);
+});
+
+test('Pilotage : prochaines échéances, sans les actions terminées', () => {
+  eq(prochainesEcheances(demoNettoyee(), JOUR).map((x) => x.ref), ['PA1', 'PA2', 'PA3', 'PA9', 'PA6']);
+});
+
+test('Pilotage : synthèse pour la direction', () => {
+  const t = syntheseDirection(demoNettoyee(), JOUR);
+  eq(t.length, 5);
+  ok(t[0].includes('dans environ 18 mois'), t[0]);
+  ok(t[1].includes('22 %') && t[1].includes('42 %') && t[1].includes('103 écarts'), t[1]);
+  ok(t[3].includes('21 actions, dont 15 prioritaires'), t[3]);
+  ok(t[4].startsWith('Au titre de NIS2 (entité importante), aucune des 12 exigences'), t[4]);
+});
+
+test('Pilotage : synthèse d’un dossier vide', () => {
+  eq(syntheseDirection(etatVide(), JOUR), [
+    "L'organisation prépare la certification ISO 27001. La date de l'audit reste à fixer.",
+    "L'analyse d'écarts n'a pas commencé.",
+  ]);
 });
 
 export default results;

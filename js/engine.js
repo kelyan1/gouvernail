@@ -18,6 +18,7 @@ import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS, NON_EXCLUABLES } from './
 import { NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
 import { STATUTS_ACTION, PRIORITES } from './data/plan.js';
+import { NIS2_EXIGENCES, DORA_PRESTATAIRE, DORA_ENTITE } from './data/correspondances.js';
 
 const MISE_EN_OEUVRE_LIBELLES = Object.fromEntries(Object.entries(MISE_EN_OEUVRE).map(([k, v]) => [k, v.label]));
 
@@ -678,6 +679,114 @@ export function csvPlan(state) {
     ];
   });
   return [entete, ...lignes].map((l) => l.map(celluleCsv).join(';')).join('\r\n');
+}
+
+/* ---------- Pilotage ---------- */
+
+/** Nombre de jours entre deux dates AAAA-MM-JJ (négatif si la date est passée). */
+export function joursEntre(debut, fin) {
+  const jour = (d) => Date.UTC(Number(d.slice(0, 4)), Number(d.slice(5, 7)) - 1, Number(d.slice(8, 10)));
+  return Math.round((jour(fin) - jour(debut)) / 86_400_000);
+}
+
+/** Points bloquants et conseils de chaque étape : l'état de préparation à l'audit. */
+export function preparation(state, aujourdhui) {
+  const compter = (points) => ({ alertes: points.filter((p) => p.niveau === 'alerte').length, conseils: points.filter((p) => p.niveau === 'conseil').length });
+  return [
+    { id: 'contexte', nom: 'Contexte', ...compter(controlesContexte(state)) },
+    { id: 'ecarts', nom: "Analyse d'écarts", ...compter(controlesEcarts(state)) },
+    { id: 'risques', nom: 'Risques', ...compter(controlesRisques(state)) },
+    { id: 'applicabilite', nom: 'Applicabilité', ...compter(controlesApplicabilite(state)) },
+    { id: 'plan', nom: "Plan d'action", ...compter(controlesPlan(state, aujourdhui)) },
+  ];
+}
+
+/**
+ * Couverture d'un référentiel (NIS2, DORA) par l'analyse d'écarts ISO 27001 :
+ * taux de conformité des exigences ISO correspondantes et actions ouvertes qui les traitent.
+ */
+export function couvertureReferentiel(state, lignes) {
+  return lignes.map((l) => {
+    const st = statsExigences(l.refs.map((id) => EXIGENCES_PAR_ID[id]), state.ecarts);
+    let etat = 'non-evalue';
+    if (st.taux === 1) etat = 'couvert';
+    else if (st.taux != null) etat = st.taux >= 0.5 ? 'partiel' : 'a-couvrir';
+    const refs = new Set(l.refs);
+    const actions = state.plan.actions.flatMap((a, i) => (a.statut !== 'terminee' && a.refs.some((r) => refs.has(r)) ? [refAction(i)] : []));
+    return { ...l, taux: st.taux, etat, actions };
+  });
+}
+
+/** Le référentiel DORA à suivre selon le rôle de l'organisation (étape 1), ou null. */
+export function referentielDora(state) {
+  if (state.organisation.roleDora === 'prestataire-tic') return { titre: 'Clauses que les clients financiers doivent inclure (article 30)', lignes: DORA_PRESTATAIRE };
+  if (state.organisation.roleDora === 'entite-financiere') return { titre: 'Les cinq piliers de DORA', lignes: DORA_ENTITE };
+  return null;
+}
+
+/** Les prochaines actions ouvertes, de la plus proche à la plus lointaine échéance. */
+export function prochainesEcheances(state, aujourdhui, n = 5) {
+  return state.plan.actions
+    .map((a, i) => ({ a, ref: refAction(i) }))
+    .filter(({ a }) => a.statut !== 'terminee' && a.echeance)
+    .sort((x, y) => x.a.echeance.localeCompare(y.a.echeance))
+    .slice(0, n)
+    .map(({ a, ref }) => ({ ref, titre: a.titre, responsable: a.responsable, echeance: a.echeance, retard: enRetard(a, aujourdhui), priorite: prioriteAction(state, a).niveau }));
+}
+
+/** Résumé pour la direction, en phrases simples, à partir de toutes les étapes. */
+export function syntheseDirection(state, aujourdhui) {
+  const fmt = (t) => `${Math.round(t * 100)} %`;
+  const s = (n, mot, pluriel = `${mot}s`) => `${n} ${n > 1 ? pluriel : mot}`;
+  const nom = state.organisation.nom.trim() || "L'organisation";
+  const phrases = [];
+
+  const { jalon } = state.plan;
+  if (jalon) {
+    const jours = joursEntre(aujourdhui, jalon);
+    const date = jalon.split('-').reverse().join('/');
+    phrases.push(
+      jours >= 0
+        ? `${nom} vise la certification ISO 27001 avec un audit prévu le ${date}, dans ${jours > 60 ? `environ ${Math.round(jours / 30.4)} mois` : s(jours, 'jour')}.`
+        : `${nom} visait un audit de certification le ${date} : cette date est dépassée.`,
+    );
+  } else phrases.push(`${nom} prépare la certification ISO 27001. La date de l'audit reste à fixer.`);
+
+  const e = syntheseEcarts(state);
+  if (e.tout.evaluees) {
+    const ecarts = e.tout.partiel + e.tout['non-conforme'];
+    phrases.push(
+      `L'analyse d'écarts donne ${e.clauses.taux == null ? 'un taux encore inconnu' : fmt(e.clauses.taux)} de conformité sur les clauses du système de management et ${e.annexe.taux == null ? 'un taux encore inconnu' : fmt(e.annexe.taux)} sur les mesures de l'Annexe A, avec ${s(ecarts, 'écart')} à traiter.`,
+    );
+  } else phrases.push("L'analyse d'écarts n'a pas commencé.");
+
+  const r = statsRisques(state);
+  if (r.nb) {
+    const graves = r.brut.critique + r.brut.eleve;
+    const apres = r.residuel.critique + r.residuel.eleve;
+    phrases.push(
+      `${s(r.nb, 'risque identifié', 'risques identifiés')}, dont ${graves} élevé${graves > 1 ? 's' : ''} ou critique${graves > 1 ? 's' : ''} aujourd'hui. Avec les mesures prévues, ${apres ? `${apres} le resteraient` : 'aucun ne le resterait'}${r.horsSeuil ? `, et ${s(r.horsSeuil, 'risque reste', 'risques restent')} au-dessus du seuil sans être accepté${r.horsSeuil > 1 ? 's' : ''}` : ''}.`,
+    );
+  }
+
+  const p = statsPlan(state, aujourdhui);
+  if (p.nb) {
+    phrases.push(
+      `Le plan d'action compte ${s(p.nb, 'action')}, dont ${p.parPriorite[1]} prioritaire${p.parPriorite[1] > 1 ? 's' : ''}. ${p.parStatut.terminee} ${p.parStatut.terminee > 1 ? 'sont terminées' : 'est terminée'} et ${p.parStatut['en-cours']} en cours. ${p.enRetard ? `${s(p.enRetard, 'action est', 'actions sont')} en retard.` : "Aucune n'est en retard."}`,
+    );
+  }
+
+  const nis2 = qualifierNis2(state.organisation);
+  if (['essentielle', 'importante'].includes(nis2.statut)) {
+    const c = couvertureReferentiel(state, NIS2_EXIGENCES);
+    const couvertes = c.filter((x) => x.etat === 'couvert').length;
+    const enPartie = c.filter((x) => x.etat === 'partiel').length;
+    const sansAction = c.filter((x) => x.etat !== 'couvert' && !x.actions.length).length;
+    phrases.push(
+      `Au titre de NIS2 (entité ${nis2.statut}), ${couvertes ? `${couvertes} des ${c.length} exigences ${couvertes > 1 ? 'sont entièrement couvertes' : 'est entièrement couverte'}` : `aucune des ${c.length} exigences n'est encore entièrement couverte`} par le SMSI, ${enPartie} ${enPartie > 1 ? 'le sont' : "l'est"} en partie. ${sansAction ? `${s(sansAction, 'exigence non couverte n’a', 'exigences non couvertes n’ont')} pas d'action ouverte.` : "Les autres sont traitées par le plan d'action."}`,
+    );
+  }
+  return phrases;
 }
 
 /* ---------- Validation des fichiers importés ---------- */

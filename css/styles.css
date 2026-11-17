@@ -318,6 +318,14 @@ main { padding-bottom: 48px; }
 .calendar th[scope='row'] { white-space: nowrap; }
 .after-audit th, .after-audit td { color: var(--danger); }
 
+/* ---------- Pilotage ---------- */
+.print-only { display: none; }
+.exec p { font-size: 0.98rem; max-width: 72ch; }
+.art { display: block; font-size: 0.74rem; font-weight: 700; color: var(--accent); font-variant-numeric: tabular-nums; }
+.mapping th[scope='row'] { min-width: 220px; }
+.refs-cell { color: var(--muted); min-width: 120px; }
+.mapping td .moe { margin-left: 0; }
+
 /* ---------- Toast, pied de page ---------- */
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 10px; font-size: 0.9rem; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 20; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }
@@ -348,6 +356,11 @@ main { padding-bottom: 48px; }
   .eval-layout { display: block; }
   .req, .heat { break-inside: avoid; }
   .risk-actions, .refs-add, .chip-x { display: none !important; }
+  .no-print, .intro { display: none !important; }
+  .print-only { display: block; margin-bottom: 18px; }
+  .print-head h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .table tr { break-inside: avoid; }
+  .card:has(.table) { break-inside: auto; }
   main { max-width: none; padding: 0; }
   .card { box-shadow: none; break-inside: avoid; }
   * { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
