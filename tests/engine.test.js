@@ -22,6 +22,16 @@ import {
   controlesApplicabilite,
   celluleCsv,
   csvApplicabilite,
+  nouvelleAction,
+  ecartsACouvrir,
+  couverturePlan,
+  risquesAction,
+  prioriteAction,
+  genererActions,
+  trimestre,
+  statsPlan,
+  controlesPlan,
+  csvPlan,
 } from '../js/engine.js';
 import { EXIGENCES } from '../js/data/iso27001.js';
 import { DEMO } from '../js/data/demo.js';
@@ -525,6 +535,111 @@ test('Import : déclaration d’applicabilité nettoyée', () => {
   eq([r.applicabilite['4.1'], r.applicabilite['A.99.1']], [undefined, undefined]);
   delete brut.applicabilite;
   eq(nettoyerEtat(brut).applicabilite, {});
+});
+
+/* ---------- Plan d'action ---------- */
+
+const JOUR = '2026-11-17';
+
+test('Plan : écarts à couvrir = partiels et non conformes, sauf les mesures exclues', () => {
+  const s = demoNettoyee();
+  eq(ecartsACouvrir(s).length, 103);
+  s.applicabilite['A.7.10'].decision = 'exclue';
+  eq(ecartsACouvrir(s).length, 102);
+});
+
+test('Plan : la démo couvre les 103 écarts avec 21 actions', () => {
+  const s = demoNettoyee();
+  const c = couverturePlan(s);
+  eq([s.plan.actions.length, c.aCouvrir, c.couverts, c.nonCouverts], [21, 103, 103, []]);
+});
+
+test('Plan : risques réduits par une action (mesures et vulnérabilités)', () => {
+  const s = demoNettoyee();
+  eq(risquesAction(s, { refs: ['A.8.13'] }).map((r) => r.ref), ['R1']);
+  eq(risquesAction(s, { refs: ['A.5.11'] }).map((r) => r.ref), ['R8']);
+  eq(risquesAction(s, { refs: ['A.7.14'] }), []);
+});
+
+test('Plan : priorité P1 pour une clause, avec sa raison', () => {
+  const p = prioriteAction(demoNettoyee(), { refs: ['9.2'] });
+  eq(p.niveau, 1);
+  ok(p.raisons[0].includes('obligatoire pour la certification'), p.raisons[0]);
+});
+
+test('Plan : P1 pour un risque critique, P2 pour un risque élevé ou une obligation, P3 sinon', () => {
+  const s = demoNettoyee();
+  const r1 = prioriteAction(s, { refs: ['A.8.13'] });
+  eq(r1.niveau, 1);
+  ok(r1.raisons.some((x) => x.startsWith('Réduit R1')), 'R1 cité');
+  eq(prioriteAction(s, { refs: ['A.5.34'] }).niveau, 2);
+  eq(prioriteAction(s, { refs: ['A.8.25'] }), { niveau: 2, raisons: ['Réduit R6 (élevé)', 'Obligation légale ou contractuelle (A.8.25)'] });
+  eq(prioriteAction(s, { refs: ['A.7.14'] }), { niveau: 3, raisons: [] });
+});
+
+test('Plan : génération d’une action par écart non couvert, sans toucher aux autres', () => {
+  const s = demoNettoyee();
+  s.plan.actions.splice(20, 1);
+  const { actions, ajouts } = genererActions(s);
+  eq(ajouts, 6);
+  eq(actions.length, 26);
+  eq(actions[20].refs, ['A.7.1']);
+  ok(actions[20].titre.startsWith('Compléter : périmètres'), actions[20].titre);
+});
+
+test('Plan : trimestres', () => {
+  eq([trimestre('2027-01-31'), trimestre('2027-06-30'), trimestre('2027-12-15'), trimestre('')], ['T1 2027', 'T2 2027', 'T4 2027', null]);
+});
+
+test('Plan : statistiques de la démo', () => {
+  const st = statsPlan(demoNettoyee(), JOUR);
+  eq([st.nb, st.parStatut.terminee, st.parStatut['en-cours'], st.enRetard], [21, 1, 3, 0]);
+  eq(st.charge, 169);
+  eq(st.resteACharge, 161);
+  eq(st.calendrier[0].trimestre, 'T1 2027');
+  eq(st.calendrier.at(-1).trimestre, 'T1 2028');
+});
+
+test('Plan : la démo ne relève qu’un conseil (action terminée, écarts encore ouverts)', () => {
+  const pts = controlesPlan(demoNettoyee(), JOUR);
+  eq(pts.length, 1);
+  eq([pts[0].niveau, pts[0].clause], ['conseil', 'PA11']);
+});
+
+test('Plan : responsable manquant, retard et action prioritaire après l’audit', () => {
+  const s = demoNettoyee();
+  Object.assign(s.plan.actions[2], { responsable: '', echeance: '2026-10-01' });
+  s.plan.actions[6].echeance = '2028-09-30';
+  const pts = controlesPlan(s, JOUR).filter((p) => p.niveau === 'alerte').map((p) => `${p.clause} ${p.message}`);
+  ok(pts.some((m) => m.startsWith('PA3 Aucun responsable')), 'responsable');
+  ok(pts.some((m) => m.startsWith('PA3 En retard : échéance du 01/10/2026')), 'retard');
+  ok(pts.some((m) => m.startsWith('PA7 Action prioritaire prévue après')), 'après l’audit');
+});
+
+test('Plan : aucun plan alors qu’il y a des écarts', () => {
+  const s = demoNettoyee();
+  s.plan.actions = [];
+  const pts = controlesPlan(s, JOUR);
+  eq(pts.map((p) => p.niveau), ['alerte']);
+});
+
+test('Plan : export CSV', () => {
+  const lignes = csvPlan(demoNettoyee()).split('\r\n');
+  eq(lignes.length, 22);
+  ok(lignes[11].startsWith('"PA11";"Mettre en place des sauvegardes isolées'), lignes[11]);
+  ok(lignes[11].includes('"Terminée"'), 'statut');
+});
+
+test('Import : plan d’action nettoyé', () => {
+  const brut = clone(DEMO);
+  Object.assign(brut.plan.actions[0], { refs: ['4.1', '4.1', 'A.99', 7], statut: 'abandonnee', charge: -3, echeance: '31/01/2027' });
+  brut.plan.jalon = 'bientôt';
+  const r = nettoyerEtat(brut);
+  const a = r.plan.actions[0];
+  eq([a.refs, a.statut, a.charge, a.echeance, r.plan.jalon], [['4.1'], 'a-faire', null, '', '']);
+  delete brut.plan;
+  eq(nettoyerEtat(brut).plan, { jalon: '', actions: [] });
+  eq(nouvelleAction().statut, 'a-faire');
 });
 
 export default results;

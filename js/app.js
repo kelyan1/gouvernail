@@ -42,10 +42,23 @@ import {
   statsApplicabilite,
   controlesApplicabilite,
   csvApplicabilite,
+  nouvelleAction,
+  refAction,
+  dateDuJour,
+  ecartsACouvrir,
+  couverturePlan,
+  risquesAction,
+  prioriteAction,
+  genererActions,
+  enRetard,
+  statsPlan,
+  controlesPlan,
+  csvPlan,
 } from './engine.js';
 import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS } from './data/iso27001.js';
 import { GRAVITES, VRAISEMBLANCES, NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
+import { STATUTS_ACTION, PRIORITES } from './data/plan.js';
 import { h, mount } from './dom.js';
 import { DEMO } from './data/demo.js';
 
@@ -57,7 +70,7 @@ const ETAPES = [
   { id: 'ecarts', nom: "Analyse d'écarts", prete: true },
   { id: 'risques', nom: 'Risques', prete: true },
   { id: 'applicabilite', nom: 'Applicabilité', prete: true },
-  { id: 'plan', nom: "Plan d'action" },
+  { id: 'plan', nom: "Plan d'action", prete: true },
   { id: 'pilotage', nom: 'Pilotage' },
 ];
 
@@ -267,8 +280,8 @@ function listeControles(points, messageOk) {
   ];
 }
 
-/** Groupe de boutons à choix unique ; un second clic sur l'option active la désélectionne. */
-function segmente({ label, options, valeur, auChangement }) {
+/** Groupe de boutons à choix unique ; un second clic sur l'option active la désélectionne, sauf si le choix est obligatoire. */
+function segmente({ label, options, valeur, auChangement, obligatoire = false }) {
   let courant = valeur;
   const boutons = options.map((o) =>
     h(
@@ -278,6 +291,7 @@ function segmente({ label, options, valeur, auChangement }) {
         class: `seg seg-${o.valeur}`,
         'aria-pressed': String(o.valeur === courant),
         onclick: () => {
+          if (obligatoire && o.valeur === courant) return;
           courant = o.valeur === courant ? '' : o.valeur;
           boutons.forEach((b, i) => b.setAttribute('aria-pressed', String(options[i].valeur === courant)));
           auChangement(courant);
@@ -1374,7 +1388,296 @@ function vueApplicabilite() {
       'div',
       { class: 'pager' },
       h('a', { class: 'btn', href: '#risques' }, '← Étape 3 : risques'),
-      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, "Étape 5 : plan d'action (à venir)"),
+      h('a', { class: 'btn btn-primary', href: '#plan' }, "Étape 5 : plan d'action →"),
+    ),
+  ];
+}
+
+/* ---------- Étape 5 : plan d'action ---------- */
+
+const FILTRES_PLAN = [
+  { valeur: 'ouvertes', label: 'Ouvertes', garde: (a) => a.statut !== 'terminee' },
+  { valeur: 'tous', label: 'Toutes', garde: () => true },
+  { valeur: 'terminee', label: 'Terminées', garde: (a) => a.statut === 'terminee' },
+];
+let filtrePlan = 'ouvertes';
+
+const fmtDate = (d) => (d ? d.split('-').reverse().join('/') : 'Sans échéance');
+
+function badgePriorite(p) {
+  return h('span', { class: `prio prio-${p.niveau}`, title: PRIORITES[p.niveau].aide }, PRIORITES[p.niveau].label);
+}
+
+function syntheseAvancement() {
+  const s = statsPlan(etat, dateDuJour());
+  const { couverture } = s;
+  const termine = s.nb ? s.parStatut.terminee / s.nb : null;
+  return [
+    h(
+      'div',
+      { class: 'tiles' },
+      tuile('Actions', String(s.nb), `${s.parStatut['en-cours']} en cours, ${s.parStatut.terminee} terminée${s.parStatut.terminee > 1 ? 's' : ''} (${pct(termine)})`, 'tile-accent'),
+      tuile('Prioritaires (P1)', String(s.parPriorite[1]), `${s.parPriorite[2]} en P2, ${s.parPriorite[3]} en P3`, 'tile-accent'),
+      tuile('Écarts couverts', `${couverture.couverts}/${couverture.aCouvrir}`, couverture.nonCouverts.length ? `${couverture.nonCouverts.length} sans action` : 'chaque écart a une action'),
+      tuile('En retard', String(s.enRetard), s.charge ? `charge restante : ${fmtMontant.format(s.resteACharge)} j sur ${fmtMontant.format(s.charge)} j` : 'charge non estimée', s.enRetard ? 'tile-danger' : ''),
+    ),
+    s.calendrier.length > 0 &&
+      h(
+        'div',
+        { class: 'table-scroll' },
+        h(
+          'table',
+          { class: 'table calendar' },
+          h('caption', { class: 'small muted' }, 'Actions ouvertes par trimestre d’échéance'),
+          h(
+            'thead',
+            {},
+            h('tr', {}, h('th', { scope: 'col' }, 'Échéance'), [1, 2, 3].map((p) => h('th', { scope: 'col', class: 'num' }, PRIORITES[p].label)), h('th', { scope: 'col', class: 'num' }, 'Total')),
+          ),
+          h(
+            'tbody',
+            {},
+            s.calendrier.map((t) => {
+              const apres = etat.plan.jalon && t.trimestre !== 'Sans échéance' && t.trimestre.slice(3) + t.trimestre[1] > `${etat.plan.jalon.slice(0, 4)}${Math.ceil(Number(etat.plan.jalon.slice(5, 7)) / 3)}`;
+              return h(
+                'tr',
+                { class: apres ? 'after-audit' : null },
+                h('th', { scope: 'row' }, t.trimestre, apres && h('span', { class: 'small muted' }, ' après l’audit')),
+                [1, 2, 3].map((p) => h('td', { class: 'num' }, t[p] ? h('span', { class: `prio prio-${p}` }, String(t[p])) : '–')),
+                h('td', { class: 'num' }, String(t[1] + t[2] + t[3])),
+              );
+            }),
+          ),
+        ),
+      ),
+  ];
+}
+
+function carteAction(a, index, { retirer, ouvert }) {
+  const resume = h('span', { class: 'risk-summary' });
+  const pourquoiZone = h('div', {});
+  const majResume = () => {
+    const p = prioriteAction(etat, a);
+    mount(
+      resume,
+      h('span', { class: 'risk-ref' }, refAction(index)),
+      h('span', { class: 'risk-title' }, a.titre.trim() || 'Nouvelle action'),
+      h(
+        'span',
+        { class: 'risk-levels' },
+        badgePriorite(p),
+        h('span', { class: `due${enRetard(a, dateDuJour()) ? ' due-late' : ''}` }, fmtDate(a.echeance)),
+        h('span', { class: `st st-${a.statut}` }, STATUTS_ACTION[a.statut].label),
+      ),
+    );
+    const risques = risquesAction(etat, a);
+    mount(
+      pourquoiZone,
+      h(
+        'div',
+        { class: 'prio-why' },
+        h('p', {}, h('strong', {}, `Priorité ${PRIORITES[p.niveau].label} · ${PRIORITES[p.niveau].nom}. `), p.raisons.length ? `${p.raisons.join('. ')}.` : 'Aucun risque ni obligation ne la presse.'),
+        h('p', { class: 'small muted' }, risques.length ? `Risques concernés : ${risques.map((r) => r.ref).join(', ')}.` : "Aucun risque du registre n'est concerné."),
+      ),
+    );
+  };
+  const maj = () => {
+    majResume();
+    changer();
+  };
+  majResume();
+
+  const texteChamp = (cle, label, opts = {}) =>
+    champ({
+      label,
+      valeur: a[cle],
+      large: opts.large,
+      multiligne: opts.multiligne,
+      type: opts.type,
+      max: opts.multiligne ? LIMITES.texteLong : LIMITES.texteCourt,
+      placeholder: opts.placeholder,
+      auChangement: (v) => {
+        a[cle] = v;
+        majResume();
+      },
+    });
+
+  const ecartsOptions = () => {
+    const ids = ecartsACouvrir(etat);
+    return (ids.length ? ids : EXIGENCES.map((e) => e.id)).map((id) => ({ id, label: libelleExigence(EXIGENCES_PAR_ID[id]) }));
+  };
+
+  return h(
+    'details',
+    { class: 'risk action', open: ouvert || null },
+    h('summary', {}, resume),
+    h(
+      'div',
+      { class: 'risk-body' },
+      h(
+        'div',
+        { class: 'form-grid' },
+        texteChamp('titre', 'Action', { large: true, placeholder: 'ex. Mettre en place des sauvegardes isolées' }),
+        texteChamp('responsable', 'Responsable', { placeholder: 'ex. Directeur technique' }),
+        texteChamp('echeance', 'Échéance', { type: 'date' }),
+        champ({
+          label: 'Charge estimée (jours)',
+          type: 'number',
+          valeur: a.charge ?? '',
+          attrs: { min: 0, max: 1000, step: 0.5, inputmode: 'decimal' },
+          auChangement: (v) => {
+            const n = Number(v);
+            a.charge = v === '' || !Number.isFinite(n) ? null : Math.min(1000, Math.max(0, n));
+          },
+        }),
+      ),
+      h(
+        'div',
+        { class: 'control' },
+        h('span', { class: 'control-label' }, 'Statut'),
+        segmente({
+          label: `Statut de ${refAction(index)}`,
+          options: Object.entries(STATUTS_ACTION).map(([k, v]) => ({ valeur: k, label: v.court })),
+          valeur: a.statut,
+          obligatoire: true,
+          auChangement: (v) => {
+            a.statut = v;
+            maj();
+          },
+        }),
+      ),
+      selecteurRefs({ label: "Écarts corrigés (étape 2)", valeurs: a.refs, options: ecartsOptions, auChangement: maj }),
+      pourquoiZone,
+      texteChamp('livrable', 'Preuve attendue à la clôture', { large: true, multiligne: true, placeholder: 'ex. Procès-verbal du test de restauration' }),
+      h('div', { class: 'risk-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-remove', onclick: retirer }, `Supprimer ${refAction(index)}`)),
+    ),
+  );
+}
+
+function vuePlan() {
+  const zoneListe = h('div', { class: 'risks' });
+  const filtres = h('div', { class: 'filters' });
+
+  function dessinerListe(ouvrir = null) {
+    const items = etat.plan.actions;
+    const garde = FILTRES_PLAN.find((f) => f.valeur === filtrePlan).garde;
+    const visibles = items
+      .map((a, i) => ({ a, i, p: prioriteAction(etat, a).niveau }))
+      .filter(({ a, i }) => garde(a) || i === ouvrir)
+      .sort((x, y) => x.p - y.p || (x.a.echeance || '9999').localeCompare(y.a.echeance || '9999') || x.i - y.i);
+    const nonCouverts = couverturePlan(etat).nonCouverts.length;
+    mount(
+      zoneListe,
+      visibles.length
+        ? visibles.map(({ a, i }) =>
+            carteAction(a, i, {
+              ouvert: i === ouvrir,
+              retirer: () => {
+                if (!confirm(`Supprimer ${refAction(i)} ? Les actions suivantes seront renumérotées.`)) return;
+                items.splice(i, 1);
+                changer();
+                dessinerListe();
+              },
+            }),
+          )
+        : h('p', { class: 'muted' }, items.length ? 'Aucune action ne correspond à ce filtre.' : 'Aucune action pour le moment.'),
+      h(
+        'div',
+        { class: 'row-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              items.push(nouvelleAction());
+              changer();
+              dessinerListe(items.length - 1);
+              zoneListe.querySelector('details[open] input')?.focus();
+            },
+          },
+          '+ Action',
+        ),
+        nonCouverts > 0 &&
+          h(
+            'button',
+            {
+              type: 'button',
+              class: 'btn btn-primary',
+              onclick: () => {
+                const { actions, ajouts } = genererActions(etat);
+                etat.plan.actions = actions;
+                changer();
+                dessinerListe();
+                toast(`${ajouts} action${ajouts > 1 ? 's' : ''} créée${ajouts > 1 ? 's' : ''} : regroupez-les et nommez un responsable.`);
+              },
+            },
+            `Créer une action par écart sans action (${nonCouverts})`,
+          ),
+        h('button', { type: 'button', class: 'btn', onclick: () => {
+          telecharger(new Blob(['﻿', csvPlan(etat)], { type: 'text/csv;charset=utf-8' }), `gouvernail-plan-${nomFichier()}.csv`);
+          toast("Plan d'action exporté.");
+        } }, 'Exporter pour Excel (CSV)'),
+      ),
+    );
+  }
+
+  mount(
+    filtres,
+    h('span', { class: 'small muted' }, 'Afficher'),
+    segmente({
+      label: 'Filtrer les actions',
+      options: FILTRES_PLAN,
+      valeur: filtrePlan,
+      auChangement: (v) => {
+        filtrePlan = v || 'ouvertes';
+        dessinerListe();
+      },
+    }),
+  );
+  dessinerListe();
+
+  return [
+    h(
+      'div',
+      { class: 'card intro' },
+      h('p', { class: 'eyebrow' }, 'Étape 5 sur 6'),
+      h('h2', {}, "Plan d'action"),
+      h(
+        'p',
+        {},
+        "Le plan d'action transforme les écarts en travail concret. Pour chaque action, la norme demande ce qui sera fait, avec quelles ressources, qui en est responsable, pour quand, et comment on vérifiera le résultat. C'est le plan de traitement des risques (6.1.3) et la planification des objectifs (6.2).",
+      ),
+      h(
+        'p',
+        { class: 'small muted' },
+        "La priorité n'est pas choisie à la main : P1 si l'action corrige une clause, obligatoire pour la certification, ou réduit un risque critique ; P2 pour un risque élevé ou modéré, ou une obligation légale ou contractuelle ; P3 sinon. On regroupe plusieurs écarts dans une même action quand c'est le même chantier.",
+      ),
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte('Objectif', '6.2'),
+      pourquoi("En mission, tout se cale sur la date de l'audit de certification. Une action prioritaire prévue après cette date est un signal d'alerte."),
+      h(
+        'div',
+        { class: 'form-grid' },
+        champ({ label: "Date visée pour l'audit de certification", type: 'date', valeur: etat.plan.jalon, auChangement: (v) => (etat.plan.jalon = v) }),
+      ),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Avancement'), zoneDerivee(syntheseAvancement)),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Ce que relèverait l'auditeur"),
+      zoneDerivee(() => listeControles(controlesPlan(etat, dateDuJour()), 'Rien à signaler : chaque écart a une action, un responsable et une échéance tenable.')),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Actions', '6.1.3 · 6.2'), filtres, zoneListe),
+    h(
+      'div',
+      { class: 'pager' },
+      h('a', { class: 'btn', href: '#applicabilite' }, '← Étape 4 : applicabilité'),
+      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 6 : pilotage (à venir)'),
     ),
   ];
 }
@@ -1397,7 +1700,7 @@ function afficher() {
     ),
   );
   derivees.clear();
-  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques, applicabilite: vueApplicabilite };
+  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques, applicabilite: vueApplicabilite, plan: vuePlan };
   mount(document.getElementById('main'), vues[courante.id]());
 }
 
@@ -1405,7 +1708,7 @@ function afficher() {
 
 function dossierNonVide() {
   const o = etat.organisation;
-  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length || etat.risques.liste.length || Object.keys(etat.applicabilite).length);
+  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length || etat.risques.liste.length || Object.keys(etat.applicabilite).length || etat.plan.actions.length);
 }
 
 function remplacer(nouvel, message) {

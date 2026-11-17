@@ -297,6 +297,27 @@ main { padding-bottom: 48px; }
 .moe-bar { display: grid; gap: 6px; margin-bottom: 14px; }
 .moe-bar .legend { margin: 4px 0 0; }
 
+/* ---------- Plan d'action ---------- */
+.prio { display: inline-block; font-size: 0.74rem; font-weight: 700; padding: 2px 8px; border-radius: 6px; font-variant-numeric: tabular-nums; }
+.prio-1 { background: var(--danger-soft); color: var(--danger); }
+.prio-2 { background: var(--warn-soft); color: var(--warn); }
+.prio-3 { background: var(--surface-2); color: var(--muted); }
+.due { font-size: 0.8rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.due-late { color: var(--danger); font-weight: 650; }
+.st { font-size: 0.74rem; font-weight: 650; padding: 2px 9px; border-radius: 99px; white-space: nowrap; background: var(--surface-2); color: var(--muted); }
+.st-en-cours { background: var(--accent-soft); color: var(--accent); }
+.st-terminee { background: var(--ok-soft); color: var(--ok); }
+.seg-en-cours[aria-pressed='true'] { background: var(--accent-soft); color: var(--accent); }
+.seg-terminee[aria-pressed='true'] { background: var(--ok-soft); color: var(--ok); }
+.seg-a-faire[aria-pressed='true'] { background: var(--surface-2); color: var(--text); }
+.tile-danger { border-top: 3px solid var(--danger); }
+.tile-danger .tile-value { color: var(--danger); }
+.prio-why { background: var(--surface-2); border-radius: 8px; padding: 10px 12px; font-size: 0.88rem; }
+.prio-why p:last-child { margin-bottom: 0; }
+.calendar caption { text-align: left; padding-bottom: 6px; }
+.calendar th[scope='row'] { white-space: nowrap; }
+.after-audit th, .after-audit td { color: var(--danger); }
+
 /* ---------- Toast, pied de page ---------- */
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translate(-50%, 20px); background: var(--text); color: var(--bg); padding: 10px 18px; border-radius: 10px; font-size: 0.9rem; opacity: 0; pointer-events: none; transition: opacity 0.2s, transform 0.2s; z-index: 20; }
 .toast.show { opacity: 1; transform: translate(-50%, 0); }

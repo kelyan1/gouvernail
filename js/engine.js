@@ -17,6 +17,7 @@ import {
 import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS, NON_EXCLUABLES } from './data/iso27001.js';
 import { NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 import { DECISIONS, MOTIFS, MISE_EN_OEUVRE } from './data/applicabilite.js';
+import { STATUTS_ACTION, PRIORITES } from './data/plan.js';
 
 const MISE_EN_OEUVRE_LIBELLES = Object.fromEntries(Object.entries(MISE_EN_OEUVRE).map(([k, v]) => [k, v.label]));
 
@@ -56,6 +57,7 @@ export function etatVide() {
     ecarts: {},
     risques: { seuil: 6, liste: [] },
     applicabilite: {},
+    plan: { jalon: '', actions: [] },
   };
 }
 
@@ -75,6 +77,17 @@ export const nouveauRisque = () => ({
   graviteResiduelle: null,
   vraisemblanceResiduelle: null,
   accepte: false,
+});
+
+export const nouvelleAction = (refs = []) => ({
+  id: nouvelId('pa'),
+  titre: '',
+  refs,
+  responsable: '',
+  echeance: '',
+  charge: null,
+  statut: 'a-faire',
+  livrable: '',
 });
 
 export const nouvelEnjeu = (nature = 'externe') => ({ id: nouvelId('enj'), nature, categorie: '', description: '', effet: '' });
@@ -509,6 +522,164 @@ export function csvApplicabilite(state) {
   return [entete, ...lignes].map((l) => l.map(celluleCsv).join(';')).join('\r\n');
 }
 
+/* ---------- Plan d'action ---------- */
+
+export const refAction = (index) => `PA${index + 1}`;
+const ECART = new Set(['partiel', 'non-conforme']);
+
+/** Date du jour au format AAAA-MM-JJ, en heure locale. */
+export function dateDuJour(d = new Date()) {
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Exigences qui demandent une action : écarts de l'étape 2 (partiels ou non conformes),
+ * sauf les mesures exclues dans la déclaration d'applicabilité.
+ */
+export function ecartsACouvrir(state) {
+  return EXIGENCES.filter((e) => ECART.has(state.ecarts[e.id]?.statut) && state.applicabilite[e.id]?.decision !== 'exclue').map((e) => e.id);
+}
+
+export function couverturePlan(state) {
+  const aCouvrir = ecartsACouvrir(state);
+  const couverts = new Set(state.plan.actions.flatMap((a) => a.refs));
+  return { aCouvrir: aCouvrir.length, couverts: aCouvrir.filter((id) => couverts.has(id)).length, nonCouverts: aCouvrir.filter((id) => !couverts.has(id)) };
+}
+
+/** Risques que l'action réduit : ceux dont une mesure retenue ou une vulnérabilité figure dans ses exigences. */
+export function risquesAction(state, action) {
+  const refs = new Set(action.refs);
+  return state.risques.liste
+    .map((r, i) => ({ ref: refRisque(i), niveau: niveauBrut(r), r }))
+    .filter(({ r }) => [...r.mesures, ...r.vulnerabilites].some((id) => refs.has(id)))
+    .map(({ ref, niveau }) => ({ ref, niveau }));
+}
+
+/**
+ * Priorité déduite, avec ses raisons :
+ * P1 pour une clause (obligatoire pour la certification) ou un risque critique,
+ * P2 pour un risque élevé ou modéré, ou une mesure retenue pour une loi ou un contrat, P3 sinon.
+ */
+export function prioriteAction(state, action) {
+  const raisons = [];
+  const clauses = action.refs.filter((id) => EXIGENCES_PAR_ID[id]?.theme === 'clauses');
+  if (clauses.length) raisons.push({ niveau: 1, texte: `Clause${clauses.length > 1 ? 's' : ''} ${listeFr(clauses)} : obligatoire${clauses.length > 1 ? 's' : ''} pour la certification` });
+  const risques = risquesAction(state, action).filter((x) => x.niveau);
+  const decrire = (xs) => listeFr(xs.map((x) => `${x.ref} (${NIVEAUX[x.niveau.niveau].label.toLowerCase()})`));
+  const critiques = risques.filter((x) => x.niveau.niveau === 'critique');
+  if (critiques.length) raisons.push({ niveau: 1, texte: `Réduit ${decrire(critiques)}` });
+  const autres = risques.filter((x) => ['eleve', 'modere'].includes(x.niveau.niveau));
+  if (autres.length) raisons.push({ niveau: 2, texte: `Réduit ${decrire(autres)}` });
+  const obligations = action.refs.filter((id) => (state.applicabilite[id]?.motifs ?? []).some((m) => m === 'legal' || m === 'contrat'));
+  if (obligations.length) raisons.push({ niveau: 2, texte: `Obligation légale ou contractuelle (${listeFr(obligations)})` });
+  const niveau = raisons.length ? Math.min(...raisons.map((r) => r.niveau)) : 3;
+  return { niveau, raisons: raisons.map((r) => r.texte) };
+}
+
+/** Une action par écart encore non couvert, à regrouper ensuite à la main. */
+export function genererActions(state) {
+  const { nonCouverts } = couverturePlan(state);
+  const actions = nonCouverts.map((id) => {
+    const e = EXIGENCES_PAR_ID[id];
+    const a = nouvelleAction([id]);
+    a.titre = `${state.ecarts[id].statut === 'partiel' ? 'Compléter' : 'Mettre en place'} : ${e.titre.charAt(0).toLowerCase()}${e.titre.slice(1)}`;
+    return a;
+  });
+  return { actions: [...state.plan.actions, ...actions], ajouts: actions.length };
+}
+
+export const enRetard = (action, aujourdhui) => Boolean(action.echeance) && action.statut !== 'terminee' && action.echeance < aujourdhui;
+
+/** Trimestre civil d'une date AAAA-MM-JJ : « T1 2027 ». */
+export function trimestre(date) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return null;
+  return `T${Math.ceil(Number(date.slice(5, 7)) / 3)} ${date.slice(0, 4)}`;
+}
+
+export function statsPlan(state, aujourdhui) {
+  const { actions } = state.plan;
+  const parStatut = Object.fromEntries(Object.keys(STATUTS_ACTION).map((k) => [k, actions.filter((a) => a.statut === k).length]));
+  const parPriorite = { 1: 0, 2: 0, 3: 0 };
+  const calendrier = new Map();
+  for (const a of actions) {
+    const p = prioriteAction(state, a).niveau;
+    parPriorite[p] += 1;
+    if (a.statut === 'terminee') continue;
+    const t = trimestre(a.echeance) ?? 'Sans échéance';
+    if (!calendrier.has(t)) calendrier.set(t, { 1: 0, 2: 0, 3: 0 });
+    calendrier.get(t)[p] += 1;
+  }
+  const cle = (t) => (t === 'Sans échéance' ? '9999' : `${t.slice(3)}${t[1]}`);
+  return {
+    nb: actions.length,
+    parStatut,
+    parPriorite,
+    enRetard: actions.filter((a) => enRetard(a, aujourdhui)).length,
+    charge: actions.reduce((n, a) => n + (a.charge ?? 0), 0),
+    resteACharge: actions.filter((a) => a.statut !== 'terminee').reduce((n, a) => n + (a.charge ?? 0), 0),
+    calendrier: [...calendrier.entries()].sort(([a], [b]) => cle(a).localeCompare(cle(b))).map(([t, n]) => ({ trimestre: t, ...n })),
+    couverture: couverturePlan(state),
+  };
+}
+
+/** Ce qu'un auditeur relèverait sur le plan de traitement (6.1.3 e) et la planification (6.2). */
+export function controlesPlan(state, aujourdhui) {
+  const points = [];
+  const add = (niveau, ref, message) => points.push({ niveau, clause: ref, message });
+  const vide = (s) => !String(s ?? '').trim();
+  const { jalon, actions } = state.plan;
+  const couverture = couverturePlan(state);
+
+  if (!actions.length && couverture.aCouvrir) add('alerte', '6.1.3', `Aucune action pour traiter les ${couverture.aCouvrir} écarts relevés : le plan de traitement est exigé.`);
+  else if (couverture.nonCouverts.length) {
+    const n = couverture.nonCouverts.length;
+    add('conseil', '6.2', `${n} écart${n > 1 ? 's' : ''} sans action : ${listeFr(couverture.nonCouverts.slice(0, 6))}${n > 6 ? '…' : ''}`);
+  }
+  if (actions.length && !jalon) add('conseil', '6.2', "Fixez la date visée pour l'audit de certification : elle sert à vérifier les échéances.");
+
+  actions.forEach((a, i) => {
+    const ref = refAction(i);
+    if (vide(a.titre)) add('conseil', ref, "Décrivez l'action.");
+    if (vide(a.responsable)) add('alerte', ref, 'Aucun responsable : la norme exige de dire qui est responsable (6.2).');
+    if (!a.echeance) add('conseil', ref, "Fixez une échéance (6.2 : « quand sera-t-elle achevée »).");
+    if (!a.refs.length) add('conseil', ref, "Reliez l'action aux écarts qu'elle corrige.");
+    if (enRetard(a, aujourdhui)) add('alerte', ref, `En retard : échéance du ${a.echeance.split('-').reverse().join('/')} dépassée.`);
+    if (jalon && a.echeance && a.echeance > jalon && a.statut !== 'terminee' && prioriteAction(state, a).niveau === 1) {
+      add('alerte', ref, "Action prioritaire prévue après l'audit de certification.");
+    }
+    const exclues = a.refs.filter((id) => state.applicabilite[id]?.decision === 'exclue');
+    if (exclues.length) add('alerte', ref, `${listeFr(exclues)} ${exclues.length > 1 ? 'sont exclues' : 'est exclue'} dans la déclaration d'applicabilité.`);
+    if (a.statut === 'terminee') {
+      const ouverts = a.refs.filter((id) => ECART.has(state.ecarts[id]?.statut));
+      if (ouverts.length) {
+        add('conseil', ref, `Action terminée, mais ${listeFr(ouverts)} ${ouverts.length > 1 ? 'restent en écart' : 'reste en écart'} à l'étape 2 : vérifiez la preuve, puis mettez l'évaluation à jour.`);
+      }
+    }
+  });
+  return points;
+}
+
+export function csvPlan(state) {
+  const entete = ['Action', 'Intitulé', 'Priorité', 'Pourquoi', 'Exigences', 'Risques réduits', 'Responsable', 'Échéance', 'Charge (jours)', 'Statut', 'Preuve de clôture'];
+  const lignes = state.plan.actions.map((a, i) => {
+    const p = prioriteAction(state, a);
+    return [
+      refAction(i),
+      a.titre,
+      PRIORITES[p.niveau].label,
+      p.raisons.join(' ; '),
+      a.refs.join(', '),
+      risquesAction(state, a).map((r) => r.ref).join(', '),
+      a.responsable,
+      a.echeance,
+      a.charge ?? '',
+      STATUTS_ACTION[a.statut].label,
+      a.livrable,
+    ];
+  });
+  return [entete, ...lignes].map((l) => l.map(celluleCsv).join(';')).join('\r\n');
+}
+
 /* ---------- Validation des fichiers importés ---------- */
 
 const texte = (v, max = LIMITES.texteCourt) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -633,5 +804,18 @@ export function nettoyerEtat(brut) {
       document: texte(d.document),
     };
   }
+
+  const plan = brut.plan && typeof brut.plan === 'object' && !Array.isArray(brut.plan) ? brut.plan : {};
+  etat.plan.jalon = date(plan.jalon);
+  etat.plan.actions = liste(plan.actions, (a) => ({
+    id: id(a.id, 'pa'),
+    titre: texte(a.titre),
+    refs: refs(a.refs, () => true),
+    responsable: texte(a.responsable),
+    echeance: date(a.echeance),
+    charge: nombre(a.charge, 1000),
+    statut: parmi(a.statut, STATUTS_ACTION, 'a-faire'),
+    livrable: texte(a.livrable, LIMITES.texteLong),
+  }));
   return etat;
 }
