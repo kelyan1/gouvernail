@@ -1779,7 +1779,7 @@ function vuePilotage() {
       enteteCarte('Indicateurs', '9.1'),
       h(
         'div',
-        { class: 'tiles' },
+        { class: 'tiles tiles-5' },
         tuile("Avant l'audit", jours == null ? '–' : jours >= 0 ? `${fmtEntier.format(jours)} j` : 'Dépassé', jalon ? `audit visé le ${fmtDate(jalon)}` : 'date à fixer à l’étape 5', 'tile-accent'),
         tuile('Conformité des clauses', pct(e.clauses.taux), 'obligatoires pour la certification', 'tile-accent'),
         tuile("Conformité de l'Annexe A", pct(e.annexe.taux), `${e.annexe.evaluees} mesures évaluées`),
