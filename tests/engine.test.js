@@ -8,6 +8,11 @@ import {
   nettoyerEtat,
   syntheseEcarts,
   controlesEcarts,
+  nouveauRisque,
+  niveauRisque,
+  matriceRisques,
+  controlesRisques,
+  statsRisques,
   LIMITES,
 } from '../js/engine.js';
 import { EXIGENCES } from '../js/data/iso27001.js';
@@ -313,6 +318,107 @@ test('Import : « non applicable » refusé sur une clause, identifiants inconnu
   eq(Object.hasOwn(e.ecarts, 'A.9.9'), false);
   eq(e.ecarts['A.8.1'], { statut: '', constat: '', preuves: '' });
   eq(Object.keys(e.ecarts).length, 118);
+});
+
+/* ---------- Registre des risques ---------- */
+
+const avecRisques = (liste, seuil = 6) => ({ ...etatVide(), risques: { seuil, liste } });
+const risqueComplet = (champs = {}) => ({
+  ...nouveauRisque(),
+  titre: 'Scénario',
+  proprietaire: 'Propriétaire',
+  gravite: 3,
+  vraisemblance: 3,
+  traitement: 'reduire',
+  mesures: ['A.8.13'],
+  graviteResiduelle: 3,
+  vraisemblanceResiduelle: 1,
+  accepte: true,
+  ...champs,
+});
+
+test('Risques : score = gravité × vraisemblance et niveaux', () => {
+  eq(niveauRisque(1, 3), { score: 3, niveau: 'faible' });
+  eq(niveauRisque(2, 2), { score: 4, niveau: 'modere' });
+  eq(niveauRisque(2, 3), { score: 6, niveau: 'modere' });
+  eq(niveauRisque(2, 4), { score: 8, niveau: 'eleve' });
+  eq(niveauRisque(3, 3), { score: 9, niveau: 'eleve' });
+  eq(niveauRisque(4, 3), { score: 12, niveau: 'critique' });
+  eq(niveauRisque(null, 3), null);
+});
+
+test('Risques : placement sur la carte de chaleur, brute et résiduelle', () => {
+  const liste = [risqueComplet({ gravite: 4, vraisemblance: 3 }), risqueComplet({ gravite: 4, vraisemblance: 3, graviteResiduelle: 2, vraisemblanceResiduelle: 2 })];
+  eq(matriceRisques(liste)[3][2], ['R1', 'R2']);
+  eq(matriceRisques(liste, true)[2][0], ['R1']);
+  eq(matriceRisques(liste, true)[1][1], ['R2']);
+});
+
+test("Risques : un risque complet ne déclenche aucune remarque", () => {
+  eq(controlesRisques(avecRisques([risqueComplet()])), []);
+});
+
+test('Risques : registre vide signalé sur la clause 6.1.2', () => {
+  const p = controlesRisques(etatVide());
+  eq([p.length, p[0].niveau, p[0].clause], [1, 'alerte', '6.1.2']);
+});
+
+test('Risques : propriétaire manquant et réduction sans mesure', () => {
+  const p = controlesRisques(avecRisques([risqueComplet({ proprietaire: ' ', mesures: [] })]));
+  eq(p.filter((x) => x.niveau === 'alerte').length, 2);
+});
+
+test('Risques : résiduel supérieur au brut refusé', () => {
+  const p = controlesRisques(avecRisques([risqueComplet({ graviteResiduelle: 4, vraisemblanceResiduelle: 4 })]));
+  ok(p.some((x) => x.message.includes('ne peut pas dépasser')), 'incohérence non signalée');
+});
+
+test("Risques : résiduel au-dessus du seuil, alerte s'il n'est pas accepté, conseil sinon", () => {
+  const hors = { gravite: 4, vraisemblance: 3, graviteResiduelle: 3, vraisemblanceResiduelle: 3 };
+  eq(controlesRisques(avecRisques([risqueComplet({ ...hors, accepte: false })])).map((x) => x.niveau), ['alerte']);
+  eq(controlesRisques(avecRisques([risqueComplet({ ...hors, accepte: true })])).map((x) => x.niveau), ['conseil']);
+  eq(controlesRisques(avecRisques([risqueComplet({ ...hors, accepte: false })], 9)), []);
+});
+
+test("Risques : mesure retenue mais déclarée non applicable à l'étape 2", () => {
+  const e = avecRisques([risqueComplet({ mesures: ['A.8.30'] })]);
+  e.ecarts['A.8.30'] = { statut: 'na', constat: 'Aucun développement externalisé', preuves: '' };
+  ok(controlesRisques(e).some((x) => x.niveau === 'alerte' && x.message.startsWith('A.8.30')), 'incohérence non signalée');
+});
+
+test("Risques : l'exemple ne garde qu'un conseil sur les non-conformités non reliées", () => {
+  const e = nettoyerEtat(clone(DEMO));
+  const p = controlesRisques(e);
+  eq(p.map((x) => [x.niveau, x.clause]), [['conseil', 'A']]);
+  const s = statsRisques(e);
+  eq([s.nb, s.horsSeuil, s.brut.critique, s.residuel.critique + s.residuel.eleve], [11, 0, 3, 0]);
+});
+
+test('Import : risques nettoyés (cotations, références, seuil, traitement)', () => {
+  const brut = clone(DEMO);
+  brut.risques.seuil = 5;
+  Object.assign(brut.risques.liste[0], {
+    gravite: 7,
+    vraisemblance: '3',
+    traitement: 'ignorer',
+    mesures: ['A.8.13', 'A.8.13', '6.1.2', 'A.99.1', 42],
+    vulnerabilites: ['A.8.7', '<img>'],
+    criteres: { d: 'oui', i: true, x: true },
+    accepte: 'true',
+  });
+  const r = nettoyerEtat(brut);
+  const r1 = r.risques.liste[0];
+  eq(r.risques.seuil, 6);
+  eq([r1.gravite, r1.vraisemblance, r1.traitement, r1.accepte], [null, null, '', false]);
+  eq(r1.mesures, ['A.8.13']);
+  eq(r1.vulnerabilites, ['A.8.7']);
+  eq(r1.criteres, { d: false, i: true, c: false });
+});
+
+test('Import : un dossier sans registre des risques reste valide', () => {
+  const brut = clone(DEMO);
+  delete brut.risques;
+  eq(nettoyerEtat(brut).risques, { seuil: 6, liste: [] });
 });
 
 export default results;

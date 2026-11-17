@@ -14,7 +14,8 @@ import {
   TYPES_PERIMETRE,
   STATUTS_PERIMETRE,
 } from './data/reglementaire.js';
-import { THEMES, EXIGENCES, STATUTS, NON_EXCLUABLES } from './data/iso27001.js';
+import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS, NON_EXCLUABLES } from './data/iso27001.js';
+import { NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 
 export const APP = 'gouvernail';
 export const SCHEMA = 1;
@@ -50,8 +51,27 @@ export function etatVide() {
     parties: [],
     perimetre: { elements: [], interfaces: [] },
     ecarts: {},
+    risques: { seuil: 6, liste: [] },
   };
 }
+
+export const nouveauRisque = () => ({
+  id: nouvelId('r'),
+  titre: '',
+  actif: '',
+  menace: '',
+  proprietaire: '',
+  criteres: { d: false, i: false, c: false },
+  consequences: '',
+  vulnerabilites: [],
+  gravite: null,
+  vraisemblance: null,
+  traitement: '',
+  mesures: [],
+  graviteResiduelle: null,
+  vraisemblanceResiduelle: null,
+  accepte: false,
+});
 
 export const nouvelEnjeu = (nature = 'externe') => ({ id: nouvelId('enj'), nature, categorie: '', description: '', effet: '' });
 export const nouvellePartie = () => ({ id: nouvelId('pi'), nom: '', attentes: '', traitement: 'oui', justification: '' });
@@ -275,6 +295,88 @@ export function controlesEcarts(state) {
   return points;
 }
 
+/* ---------- Registre des risques ---------- */
+
+/** Niveau d'un risque : score gravité × vraisemblance et catégorie (faible à critique). */
+export function niveauRisque(gravite, vraisemblance) {
+  if (!gravite || !vraisemblance) return null;
+  const score = gravite * vraisemblance;
+  const niveau = Object.keys(NIVEAUX).find((k) => score <= NIVEAUX[k].max);
+  return { score, niveau };
+}
+
+export const niveauBrut = (r) => niveauRisque(r.gravite, r.vraisemblance);
+export const niveauResiduel = (r) => niveauRisque(r.graviteResiduelle, r.vraisemblanceResiduelle);
+export const refRisque = (index) => `R${index + 1}`;
+
+/** Matrice 4 × 4 : matrice[gravité - 1][vraisemblance - 1] = références des risques. */
+export function matriceRisques(liste, residuel = false) {
+  const m = Array.from({ length: 4 }, () => Array.from({ length: 4 }, () => []));
+  liste.forEach((r, i) => {
+    const g = residuel ? r.graviteResiduelle : r.gravite;
+    const v = residuel ? r.vraisemblanceResiduelle : r.vraisemblance;
+    if (g && v) m[g - 1][v - 1].push(refRisque(i));
+  });
+  return m;
+}
+
+export function statsRisques(state) {
+  const { liste, seuil } = state.risques;
+  const compter = (niveau) => Object.fromEntries(Object.keys(NIVEAUX).map((k) => [k, liste.filter((r) => niveau(r)?.niveau === k).length]));
+  return {
+    nb: liste.length,
+    brut: compter(niveauBrut),
+    residuel: compter(niveauResiduel),
+    horsSeuil: liste.filter((r) => (niveauResiduel(r)?.score ?? 0) > seuil && !r.accepte).length,
+    acceptes: liste.filter((r) => r.accepte).length,
+  };
+}
+
+/** Ce qu'un auditeur relèverait sur l'appréciation (6.1.2) et le traitement (6.1.3) des risques. */
+export function controlesRisques(state) {
+  const points = [];
+  const add = (niveau, ref, message) => points.push({ niveau, clause: ref, message });
+  const vide = (s) => !String(s ?? '').trim();
+  const { liste, seuil } = state.risques;
+
+  if (!liste.length) add('alerte', '6.1.2', 'Aucun risque identifié : le registre des risques est la preuve centrale de la clause 6.1.2.');
+
+  liste.forEach((r, i) => {
+    const ref = refRisque(i);
+    const brut = niveauBrut(r);
+    const res = niveauResiduel(r);
+    if (vide(r.titre)) add('conseil', ref, 'Décrivez le scénario de risque.');
+    if (vide(r.proprietaire)) add('alerte', ref, 'Aucun propriétaire : la norme exige un responsable pour chaque risque (6.1.2).');
+    if (!brut) add('conseil', ref, 'Cotez la gravité et la vraisemblance du risque brut.');
+    if (!r.traitement) add('conseil', ref, 'Choisissez une option de traitement.');
+    if (r.traitement === 'reduire' && !r.mesures.length) add('alerte', ref, 'Réduction prévue sans mesure de l’Annexe A retenue (6.1.3).');
+    for (const id of r.mesures) {
+      if (state.ecarts[id]?.statut === 'na') add('alerte', ref, `${id} est retenue pour ce risque mais déclarée non applicable à l'étape 2.`);
+    }
+    if (brut && !res && r.traitement) add('conseil', ref, 'Cotez le risque résiduel, après traitement.');
+    if (brut && res) {
+      if (res.score > brut.score) add('alerte', ref, 'Le risque résiduel ne peut pas dépasser le risque brut.');
+      else if (r.traitement === 'reduire' && res.score === brut.score) add('conseil', ref, 'Les mesures retenues ne baissent pas le niveau du risque.');
+      if (res.score > seuil && !r.accepte) {
+        add('alerte', ref, 'Risque résiduel au-dessus du seuil d’acceptation, ni réduit davantage ni accepté par son propriétaire (6.1.3).');
+      } else if (res.score > seuil) {
+        add('conseil', ref, 'Acceptation au-delà du seuil : à présenter en revue de direction.');
+      }
+    }
+  });
+
+  const relies = new Set(liste.flatMap((r) => r.vulnerabilites));
+  const orphelines = EXIGENCES.filter((e) => e.theme !== 'clauses' && state.ecarts[e.id]?.statut === 'non-conforme' && !relies.has(e.id)).length;
+  if (liste.length && orphelines) {
+    add(
+      'conseil',
+      'A',
+      `${orphelines} mesure${orphelines > 1 ? 's' : ''} non conforme${orphelines > 1 ? 's' : ''} de l'Annexe A ne ${orphelines > 1 ? 'sont reliées' : 'est reliée'} à aucun risque : vérifiez qu'aucun scénario ne les exploite.`,
+    );
+  }
+  return points;
+}
+
 /* ---------- Validation des fichiers importés ---------- */
 
 const texte = (v, max = LIMITES.texteCourt) => (typeof v === 'string' ? v.slice(0, max) : '');
@@ -360,5 +462,31 @@ export function nettoyerEtat(brut) {
       preuves: texte(r.preuves, LIMITES.texteLong),
     };
   }
+
+  const risques = brut.risques ?? {};
+  const seuil = Number(risques.seuil);
+  etat.risques.seuil = Object.hasOwn(SEUILS, String(seuil)) ? seuil : 6;
+  const cote = (v) => (Number.isInteger(v) && v >= 1 && v <= 4 ? v : null);
+  const refs = (v, filtre) => [...new Set((Array.isArray(v) ? v : []).filter((x) => typeof x === 'string' && Object.hasOwn(EXIGENCES_PAR_ID, x) && filtre(EXIGENCES_PAR_ID[x])))].slice(0, 40);
+  etat.risques.liste = liste(risques.liste, (r) => {
+    const c = r.criteres && typeof r.criteres === 'object' ? r.criteres : {};
+    return {
+      id: id(r.id, 'r'),
+      titre: texte(r.titre),
+      actif: texte(r.actif),
+      menace: texte(r.menace),
+      proprietaire: texte(r.proprietaire),
+      criteres: Object.fromEntries(Object.keys(CRITERES).map((k) => [k, c[k] === true])),
+      consequences: texte(r.consequences, LIMITES.texteLong),
+      vulnerabilites: refs(r.vulnerabilites, () => true),
+      gravite: cote(r.gravite),
+      vraisemblance: cote(r.vraisemblance),
+      traitement: parmi(r.traitement, TRAITEMENTS_RISQUE),
+      mesures: refs(r.mesures, (e) => e.theme !== 'clauses'),
+      graviteResiduelle: cote(r.graviteResiduelle),
+      vraisemblanceResiduelle: cote(r.vraisemblanceResiduelle),
+      accepte: r.accepte === true,
+    };
+  });
   return etat;
 }

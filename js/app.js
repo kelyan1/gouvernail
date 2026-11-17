@@ -26,8 +26,17 @@ import {
   controlesEcarts,
   reponseVide,
   statutPermis,
+  nouveauRisque,
+  niveauBrut,
+  niveauResiduel,
+  refRisque,
+  matriceRisques,
+  statsRisques,
+  controlesRisques,
+  niveauRisque,
 } from './engine.js';
-import { THEMES, EXIGENCES, STATUTS } from './data/iso27001.js';
+import { THEMES, EXIGENCES, EXIGENCES_PAR_ID, STATUTS } from './data/iso27001.js';
+import { GRAVITES, VRAISEMBLANCES, NIVEAUX, SEUILS, TRAITEMENTS_RISQUE, CRITERES } from './data/risques.js';
 import { h, mount } from './dom.js';
 import { DEMO } from './data/demo.js';
 
@@ -37,7 +46,7 @@ const TAILLE_MAX_IMPORT = 1024 * 1024;
 const ETAPES = [
   { id: 'contexte', nom: 'Contexte', prete: true },
   { id: 'ecarts', nom: "Analyse d'écarts", prete: true },
-  { id: 'risques', nom: 'Risques' },
+  { id: 'risques', nom: 'Risques', prete: true },
   { id: 'applicabilite', nom: 'Applicabilité' },
   { id: 'plan', nom: "Plan d'action" },
   { id: 'pilotage', nom: 'Pilotage' },
@@ -722,7 +731,366 @@ function vueEcarts() {
       'div',
       { class: 'pager' },
       h('a', { class: 'btn', href: '#contexte' }, '← Étape 1 : contexte'),
-      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 3 : risques (à venir)'),
+      h('a', { class: 'btn btn-primary', href: '#risques' }, 'Étape 3 : risques →'),
+    ),
+  ];
+}
+
+/* ---------- Étape 3 : registre des risques ---------- */
+
+function badgeNiveau(n, vide = 'Non coté') {
+  if (!n) return h('span', { class: 'lvl lvl-vide' }, vide);
+  return h('span', { class: `lvl lvl-${n.niveau}` }, `${n.score} · ${NIVEAUX[n.niveau].label}`);
+}
+
+/** Carte de chaleur : gravité en lignes (de critique à mineure), vraisemblance en colonnes. */
+function carteChaleur(titre, residuel) {
+  const m = matriceRisques(etat.risques.liste, residuel);
+  return h(
+    'figure',
+    { class: 'heat' },
+    h('figcaption', {}, titre),
+    h(
+      'table',
+      { class: 'heat-table' },
+      h(
+        'thead',
+        {},
+        h('tr', {}, h('th', { scope: 'col', class: 'heat-corner' }, 'Gravité ↓ / Vraisemblance →'), VRAISEMBLANCES.map((v) => h('th', { scope: 'col', title: v.nom }, `${v.valeur}. ${v.nom}`))),
+      ),
+      h(
+        'tbody',
+        {},
+        [...GRAVITES].reverse().map((g) =>
+          h(
+            'tr',
+            {},
+            h('th', { scope: 'row' }, `${g.valeur}. ${g.nom}`),
+            VRAISEMBLANCES.map((v) => {
+              const refs = m[g.valeur - 1][v.valeur - 1];
+              const n = niveauRisque(g.valeur, v.valeur);
+              return h('td', { class: `heat-cell bg-${n.niveau}`, title: `Score ${n.score}` }, refs.join(' '));
+            }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+function syntheseRisques() {
+  const s = statsRisques(etat);
+  const graves = s.brut.critique + s.brut.eleve;
+  return [
+    h(
+      'div',
+      { class: 'tiles' },
+      tuile('Risques identifiés', String(s.nb), `${s.acceptes} accepté${s.acceptes > 1 ? 's' : ''} par leur propriétaire`, 'tile-accent'),
+      tuile('Élevés ou critiques avant traitement', String(graves), `dont ${s.brut.critique} critique${s.brut.critique > 1 ? 's' : ''}`),
+      tuile('Élevés ou critiques après traitement', String(s.residuel.critique + s.residuel.eleve), 'selon les mesures prévues'),
+      tuile('Hors seuil, non acceptés', String(s.horsSeuil), `seuil : ${NIVEAUX[Object.keys(NIVEAUX).find((k) => etat.risques.seuil <= NIVEAUX[k].max)].label.toLowerCase()}`),
+    ),
+    h('div', { class: 'heat-grid' }, carteChaleur('Risques bruts, avant traitement', false), carteChaleur('Risques résiduels, après traitement', true)),
+    h('div', { class: 'legend' }, Object.entries(NIVEAUX).map(([k, v]) => h('span', { class: `key key-lvl-${k}` }, v.label))),
+  ];
+}
+
+/** Liste de références (écarts ou mesures) sous forme d'étiquettes, avec un menu pour en ajouter. */
+function selecteurRefs({ label, valeurs, options, auChangement }) {
+  const zone = h('div', { class: 'refs' });
+  function dessiner() {
+    const dispo = options().filter((o) => !valeurs.includes(o.id));
+    mount(
+      zone,
+      h('span', { class: 'refs-label' }, label),
+      h(
+        'div',
+        { class: 'chips' },
+        valeurs.length ? null : h('span', { class: 'muted small' }, 'Aucune pour le moment.'),
+        valeurs.map((id, i) => {
+          const e = EXIGENCES_PAR_ID[id];
+          const statut = etat.ecarts[id]?.statut;
+          return h(
+            'span',
+            { class: `chip chip-${statut || 'todo'}`, title: `${e.titre}${statut ? ` (${STATUTS[statut].label.toLowerCase()} à l'étape 2)` : ''}` },
+            h('strong', {}, e.num),
+            ` ${e.titre}`,
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'chip-x',
+                'aria-label': `Retirer ${e.num}`,
+                onclick: () => {
+                  valeurs.splice(i, 1);
+                  auChangement();
+                  dessiner();
+                },
+              },
+              '×',
+            ),
+          );
+        }),
+      ),
+      dispo.length &&
+        h(
+          'select',
+          {
+            class: 'refs-add',
+            'aria-label': `Ajouter : ${label}`,
+            onchange: (ev) => {
+              if (!ev.target.value) return;
+              valeurs.push(ev.target.value);
+              auChangement();
+              dessiner();
+            },
+          },
+          h('option', { value: '' }, '+ Ajouter…'),
+          dispo.map((o) => h('option', { value: o.id }, o.label)),
+        ),
+    );
+  }
+  dessiner();
+  return zone;
+}
+
+function choixCote({ label, echelle, valeur, auChangement }) {
+  return h(
+    'div',
+    { class: 'control' },
+    h('span', { class: 'control-label' }, label),
+    segmente({
+      label,
+      valeur: valeur ? String(valeur) : '',
+      options: echelle.map((x) => ({ valeur: String(x.valeur), label: `${x.valeur}. ${x.nom}` })),
+      auChangement: (v) => auChangement(v ? Number(v) : null),
+    }),
+  );
+}
+
+const libelleExigence = (e) => `${e.num} ${e.titre}`;
+
+function carteRisque(r, index, { retirer, ouvert }) {
+  const resume = h('span', { class: 'risk-summary' });
+  const majResume = () =>
+    mount(
+      resume,
+      h('span', { class: 'risk-ref' }, refRisque(index)),
+      h('span', { class: 'risk-title' }, r.titre.trim() || 'Nouveau risque'),
+      h('span', { class: 'risk-levels' }, badgeNiveau(niveauBrut(r)), h('span', { 'aria-hidden': 'true' }, '→'), badgeNiveau(niveauResiduel(r), 'Résiduel non coté')),
+    );
+  const maj = () => {
+    majResume();
+    changer();
+  };
+  const niveauBrutZone = h('span', {});
+  const niveauResZone = h('span', {});
+  const majNiveaux = () => {
+    mount(niveauBrutZone, badgeNiveau(niveauBrut(r)));
+    mount(niveauResZone, badgeNiveau(niveauResiduel(r)));
+  };
+  const majTout = () => {
+    majNiveaux();
+    maj();
+  };
+  majResume();
+  majNiveaux();
+
+  const texteChamp = (cle, label, opts = {}) =>
+    champ({
+      label,
+      valeur: r[cle],
+      large: opts.large,
+      multiligne: opts.multiligne,
+      max: opts.multiligne ? LIMITES.texteLong : LIMITES.texteCourt,
+      placeholder: opts.placeholder,
+      auChangement: (v) => {
+        r[cle] = v;
+        majResume();
+      },
+    });
+
+  const ecartsEtape2 = () => {
+    const ecarts = EXIGENCES.filter((e) => e.theme !== 'clauses' && ['partiel', 'non-conforme'].includes(etat.ecarts[e.id]?.statut));
+    return (ecarts.length ? ecarts : EXIGENCES.filter((e) => e.theme !== 'clauses')).map((e) => ({ id: e.id, label: libelleExigence(e) }));
+  };
+  const toutesMesures = () => EXIGENCES.filter((e) => e.theme !== 'clauses').map((e) => ({ id: e.id, label: libelleExigence(e) }));
+
+  return h(
+    'details',
+    { class: 'risk', open: ouvert || null },
+    h('summary', {}, resume),
+    h(
+      'div',
+      { class: 'risk-body' },
+      h(
+        'div',
+        { class: 'form-grid' },
+        texteChamp('titre', 'Scénario de risque', { large: true, placeholder: 'ex. Rançongiciel chiffrant la production et les sauvegardes' }),
+        texteChamp('actif', 'Actif concerné'),
+        texteChamp('menace', 'Source de menace'),
+        texteChamp('proprietaire', 'Propriétaire du risque', { placeholder: 'ex. Directeur technique' }),
+      ),
+      h(
+        'fieldset',
+        { class: 'criteres' },
+        h('legend', {}, 'Critères atteints'),
+        Object.entries(CRITERES).map(([k, libelle]) =>
+          h(
+            'label',
+            { class: 'check-inline' },
+            h('input', {
+              type: 'checkbox',
+              checked: r.criteres[k],
+              onchange: (e) => {
+                r.criteres[k] = e.target.checked;
+                maj();
+              },
+            }),
+            libelle,
+          ),
+        ),
+      ),
+      texteChamp('consequences', 'Conséquences', { large: true, multiligne: true }),
+      selecteurRefs({ label: "Vulnérabilités exploitées (écarts de l'étape 2)", valeurs: r.vulnerabilites, options: ecartsEtape2, auChangement: maj }),
+
+      h('h4', {}, 'Risque brut ', niveauBrutZone),
+      choixCote({ label: 'Gravité', echelle: GRAVITES, valeur: r.gravite, auChangement: (v) => ((r.gravite = v), majTout()) }),
+      choixCote({ label: 'Vraisemblance', echelle: VRAISEMBLANCES, valeur: r.vraisemblance, auChangement: (v) => ((r.vraisemblance = v), majTout()) }),
+
+      h('h4', {}, 'Traitement'),
+      liste({
+        label: 'Option de traitement',
+        valeur: r.traitement,
+        options: { '': 'Choisir…', ...Object.fromEntries(Object.entries(TRAITEMENTS_RISQUE).map(([k, v]) => [k, `${v.label} : ${v.aide}`])) },
+        auChangement: (v) => {
+          r.traitement = v;
+          majResume();
+        },
+      }),
+      selecteurRefs({ label: "Mesures de l'Annexe A retenues", valeurs: r.mesures, options: toutesMesures, auChangement: maj }),
+
+      h('h4', {}, 'Risque résiduel ', niveauResZone),
+      choixCote({ label: 'Gravité', echelle: GRAVITES, valeur: r.graviteResiduelle, auChangement: (v) => ((r.graviteResiduelle = v), majTout()) }),
+      choixCote({ label: 'Vraisemblance', echelle: VRAISEMBLANCES, valeur: r.vraisemblanceResiduelle, auChangement: (v) => ((r.vraisemblanceResiduelle = v), majTout()) }),
+      h(
+        'label',
+        { class: 'check-inline accept' },
+        h('input', {
+          type: 'checkbox',
+          checked: r.accepte,
+          onchange: (e) => {
+            r.accepte = e.target.checked;
+            maj();
+          },
+        }),
+        'Risque résiduel accepté par son propriétaire',
+      ),
+      h('div', { class: 'risk-actions' }, h('button', { type: 'button', class: 'btn btn-ghost btn-remove', onclick: retirer }, `Supprimer ${refRisque(index)}`)),
+    ),
+  );
+}
+
+function vueRisques() {
+  const zoneListe = h('div', { class: 'risks' });
+  function dessinerListe(ouvrir = null) {
+    const items = etat.risques.liste;
+    mount(
+      zoneListe,
+      items.length
+        ? items.map((r, i) =>
+            carteRisque(r, i, {
+              ouvert: i === ouvrir,
+              retirer: () => {
+                if (!confirm(`Supprimer ${refRisque(i)} ? Les risques suivants seront renumérotés.`)) return;
+                items.splice(i, 1);
+                changer();
+                dessinerListe();
+              },
+            }),
+          )
+        : h('p', { class: 'muted' }, 'Aucun risque pour le moment.'),
+      h(
+        'div',
+        { class: 'row-actions' },
+        h(
+          'button',
+          {
+            type: 'button',
+            class: 'btn',
+            onclick: () => {
+              items.push(nouveauRisque());
+              changer();
+              dessinerListe(items.length - 1);
+              zoneListe.querySelector('details[open] input')?.focus();
+            },
+          },
+          '+ Risque',
+        ),
+      ),
+    );
+  }
+  dessinerListe();
+
+  return [
+    h(
+      'div',
+      { class: 'card intro' },
+      h('p', { class: 'eyebrow' }, 'Étape 3 sur 6'),
+      h('h2', {}, 'Registre des risques'),
+      h(
+        'p',
+        {},
+        "Un risque relie un actif à protéger, une menace et une vulnérabilité qu'elle exploite. Ici, les vulnérabilités sont les écarts relevés à l'étape 2. On cote le risque brut, on choisit un traitement et des mesures de l'Annexe A, puis on cote le risque résiduel que le propriétaire du risque accepte. C'est le cœur des clauses 6.1.2 et 6.1.3.",
+      ),
+    ),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Méthode d'appréciation", '6.1.2'),
+      pourquoi(
+        "La norme exige une méthode documentée qui donne des résultats cohérents d'une appréciation à l'autre. Les échelles ont quatre niveaux pour éviter la case du milieu, et le niveau de risque est le produit de la gravité par la vraisemblance.",
+      ),
+      h(
+        'div',
+        { class: 'scales' },
+        [
+          ['Gravité', GRAVITES],
+          ['Vraisemblance', VRAISEMBLANCES],
+        ].map(([titre, echelle]) =>
+          h(
+            'div',
+            {},
+            h('h3', {}, titre),
+            h('ol', { class: 'scale' }, echelle.map((x) => h('li', {}, h('strong', {}, `${x.valeur}. ${x.nom}`), ` ${x.description}`))),
+          ),
+        ),
+      ),
+      h(
+        'div',
+        { class: 'form-grid' },
+        liste({
+          label: "Critère d'acceptation : niveau résiduel acceptable sans validation particulière",
+          valeur: String(etat.risques.seuil),
+          options: SEUILS,
+          large: true,
+          auChangement: (v) => (etat.risques.seuil = Number(v)),
+        }),
+      ),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Cartographie'), zoneDerivee(syntheseRisques)),
+    h(
+      'div',
+      { class: 'card' },
+      enteteCarte("Ce que relèverait l'auditeur"),
+      zoneDerivee(() => listeControles(controlesRisques(etat), 'Rien à signaler : chaque risque a un propriétaire, une cotation, un traitement et un résiduel accepté.')),
+    ),
+    h('div', { class: 'card' }, enteteCarte('Risques', '6.1.2 · 6.1.3'), zoneListe),
+    h(
+      'div',
+      { class: 'pager' },
+      h('a', { class: 'btn', href: '#ecarts' }, "← Étape 2 : analyse d'écarts"),
+      h('span', { class: 'btn btn-disabled', 'aria-disabled': 'true' }, 'Étape 4 : applicabilité (à venir)'),
     ),
   ];
 }
@@ -745,14 +1113,15 @@ function afficher() {
     ),
   );
   derivees.clear();
-  mount(document.getElementById('main'), courante.id === 'ecarts' ? vueEcarts() : vueContexte());
+  const vues = { contexte: vueContexte, ecarts: vueEcarts, risques: vueRisques };
+  mount(document.getElementById('main'), vues[courante.id]());
 }
 
 /* ---------- Barre d'outils ---------- */
 
 function dossierNonVide() {
   const o = etat.organisation;
-  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length);
+  return Boolean(o.nom || o.activite || etat.enjeux.length || etat.parties.length || etat.perimetre.elements.length || Object.keys(etat.ecarts).length || etat.risques.liste.length);
 }
 
 function remplacer(nouvel, message) {
