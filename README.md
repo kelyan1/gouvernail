@@ -14,7 +14,7 @@ Un outil pour piloter un projet de certification ISO 27001, de l'analyse du cont
 
 ## Pourquoi ce projet
 
-Je cherche un premier poste en GRC, en cabinet de conseil puis dans le secteur bancaire. Pendant mon stage en conseil cybersécurité, j'ai travaillé sur des questionnaires de sécurité et des analyses de risques, mais toujours sur un morceau du sujet.
+Je cherche un premier poste en GRC, en cabinet de conseil puis dans le secteur bancaire. Pendant mon stage en conseil cybersécurité, j'ai travaillé sur un diagnostic de maturité Zero Trust : questionnaires, analyse d'écarts et feuilles de route. Je n'ai donc vu qu'une partie du sujet.
 
 Je voulais comprendre le cycle complet d'un projet ISO 27001, du jour où le client dit « nos banques exigent la certification » jusqu'à la revue de direction. J'ai donc construit l'outil que j'aurais aimé avoir en mission, et je l'ai appliqué à une entreprise fictive du début à la fin.
 
